@@ -1,0 +1,31 @@
+#include <smolio/core/daemon.hpp>
+#include <smolio/core/errors.hpp>
+
+#include <gtest/gtest.h>
+#include <yaml-cpp/yaml.h>
+
+namespace smolio::core::test
+{
+    TEST(Daemon, SmokeTest)
+    {
+        auto makeDaemon = []
+        {
+            YAML::Node emptyConfig;
+            return Daemon(emptyConfig);
+        };
+
+        EXPECT_THROW(makeDaemon(), std::exception);
+    }
+
+    TEST(Daemon, TrivialConfig)
+    {
+        std::string const kConfig = R"(
+            name: foo-bar
+            thread-pools: {}
+            modules: {}
+        )";
+
+        Daemon daemon(YAML::Load(kConfig));
+        EXPECT_EQ(daemon.name(), "foo-bar");
+    }
+}

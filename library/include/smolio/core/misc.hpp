@@ -1,0 +1,139 @@
+#pragma once
+
+#include <smolio/core/errors.hpp>
+
+#include <boost/core/demangle.hpp>
+
+#include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <random>
+
+namespace smolio::core
+{
+    // Demangle
+
+    template<typename T>
+    auto demangle()
+    {
+        return boost::core::demangle(
+            typeid(std::decay_t<T>).name()
+        );
+    }
+
+    // Posix
+
+    struct ExpectNonNegative
+    {
+        template<typename T>
+        bool operator()(T const t) const noexcept { return t >= 0; }
+    };
+
+    struct ExpectZero
+    {
+        template<typename T>
+        bool operator()(T const t) const noexcept { return t == 0; }
+    };
+
+    struct ExpectNonNull
+    {
+        template<typename T>
+        bool operator()(T const * t) const noexcept { return t != nullptr; }
+    };
+
+    template<auto kSyscall, typename Predicate, typename... Args>
+    auto posix(Args && ... args)
+    {
+        auto result = kSyscall(std::forward<Args>(args)...);
+        SMOLIO_INVARIANT(Predicate{}(result), "syscall failed: {}, function: {}",
+                         ::strerror(errno), __PRETTY_FUNCTION__);
+        return result;
+    }
+
+    // Numerics
+
+    constexpr static size_t kNoIndex = std::numeric_limits<size_t>::max();
+
+    // Time
+
+    using Timepoint = std::chrono::steady_clock::time_point;
+    using MaybeTimepoint = std::optional<Timepoint>;
+    using Duration = std::chrono::steady_clock::duration;
+
+    class RandomDuration
+    {
+    public:
+        RandomDuration()
+            : RandomDuration(Duration(0))
+        {}
+
+        RandomDuration(Duration d)
+            : _first(d)
+            , _last(d)
+        {}
+
+        explicit RandomDuration(Duration first, Duration last)
+            : _first(first)
+            , _last(last)
+        {
+            assert(first <= last);
+        }
+
+    public:
+        template<typename RndGen>
+        Duration operator()(RndGen & rndGen) const
+        {
+            if (_first == _last) return _first;
+
+            assert(_first <= _last);
+            std::uniform_int_distribution<Duration::rep> dist(_first.count(),
+                                                              _last.count());
+            return Duration(dist(rndGen));
+        }
+
+        Duration operator()() const
+        {
+            thread_local std::mt19937_64 gen(std::random_device{}());
+            return operator()(gen);
+        }
+
+    public:
+        Duration first() const { return _first; }
+
+        Duration last() const { return _last; }
+
+        Duration avg() const
+        {
+            assert(_last >= _first);
+            return _first + (_last - _first) / 2;
+        }
+
+    private:
+        Duration const _first;
+        Duration const _last;
+    };
+
+    static inline Timepoint now()
+    {
+        return std::chrono::steady_clock::now();
+    }
+
+    // Overloaded
+
+    template<class... Ts>
+    struct Overloaded: Ts...
+    {
+        using Ts::operator()...;
+    };
+
+    // Debugging
+
+#   ifdef NDEBUG
+        inline constexpr bool kIsDebug = false;
+#   else
+        inline constexpr bool kIsDebug = true;
+#   endif
+}

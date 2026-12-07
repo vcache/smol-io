@@ -1,0 +1,138 @@
+#include <smolio/core/coro.hpp>
+#include <smolio/core/coro/socket.hpp>
+#include <smolio/core/coro/task.hpp>
+#include <smolio/core/errors.hpp>
+#include <smolio/core/misc.hpp>
+#include <smolio/core/resolve-netdb.hpp>
+#include <smolio/core/resolve-unix.hpp>
+#include <smolio/core/thread-pool.hpp>
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cassert>
+#include <cerrno>
+#include <cstring>
+#include <latch>
+#include <vector>
+
+namespace smolio::core::coro::test
+{
+    // NOTE: ThreadPool must be destroyed AFTER DispatcherRunner,
+    //       because DispatcherRunner has it's own thread that
+    //       may perform some activity using Pollable's ThreadPools.
+
+    TEST(Socket, SmokeTestNetDb)
+    {
+        // make dispatcher
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        // Sync (blocking) resolver
+        // Should be non-existing host/port
+        NetDbAddrInfo addrInfo("127.0.0.1", "0",
+                               AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
+        // make task factory
+        auto task = [&]() -> Task<void>
+        {
+            auto socket = co_await Socket::connect(*disp, addrInfo);
+            (void)socket;
+        };
+
+        // build and run task
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+    }
+
+    TEST(Socket, SmokeTestUnix)
+    {
+        // make dispatcher
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        // Sync (blocking) resolver
+        // Should be non-existing host/port
+        UnixSocketAddrInfo addrInfo("/tmp/smolio-non-existing");
+
+        // make task factory
+        auto task = [&]() -> Task<void>
+        {
+            auto socket = co_await Socket::connect(*disp, addrInfo);
+            (void)socket;
+        };
+
+        // build and run task
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+    }
+
+    TEST(Socket, ClientServer)
+    {
+        // make dispatcher
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        // Resolve endpoint
+        NetDbAddrInfo addrInfo("127.0.0.1", "12345",
+                               AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
+        // Processor task (an echo server)
+        std::vector<Task<void>> processorTasks;
+        auto processor = [&](Socket::Sptr incoming) -> Task<void>
+        {
+            assert(incoming);
+            std::array<uint8_t, 128> buffer;
+            while (true)
+            {
+                int read = co_await incoming->read(buffer.data(), buffer.size());
+                if (0 == read) break;
+                assert(static_cast<size_t>(read) <= buffer.size());
+                co_await incoming->writeAll(buffer.data(), read);
+            }
+        };
+
+        // Server task (acceptor)
+        std::latch serverLatch(1);
+        auto server = [&]() -> Task<void>
+        {
+            auto acceptor = Socket::bindAndListen(*disp, addrInfo);
+            serverLatch.count_down();
+            while(true)
+            {
+                if (Socket::Sptr incoming = co_await acceptor->accept();
+                    incoming)
+                {
+                    processorTasks.emplace_back(processor(incoming));
+                    processorTasks.back().runAsync(threadPool);
+                }
+            }
+        };
+
+        auto serverTask = server();
+        serverTask.runAsync(threadPool);
+        serverLatch.wait();
+
+        // Client task
+        using ByteByffer = std::vector<uint8_t>;
+        auto client = [&](ByteByffer const & input) -> Task<ByteByffer>
+        {
+            auto socket = co_await Socket::connect(*disp, addrInfo);
+            assert(socket);
+
+            co_await socket->writeAll(input.data(), input.size());
+
+            ByteByffer result(input.size(), 0);
+            co_await socket->readAll(result.data(), result.size());
+
+            co_return result;
+        };
+
+        static const ByteByffer kRequest {2, 3, 5, 7, 11, 13, 17, 19, 23, 29};
+        ByteByffer response = client(kRequest).runSync(threadPool);
+        EXPECT_EQ(kRequest, response);
+
+        threadPool.shutdown();
+    }
+}

@@ -1,0 +1,358 @@
+#pragma once
+
+#include <smolio/core/coro/generic-fd.hpp>
+#include <smolio/core/coro/socket/formatters.hpp>
+#include <smolio/core/coro/task.hpp>
+#include <smolio/core/errors.hpp>
+#include <smolio/core/misc.hpp>
+
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include <cerrno>
+#include <cstring>
+#include <format>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+namespace smolio::core::coro
+{
+    class Socket
+        : public GenericFd
+    {
+        constexpr static int kFlags = SOCK_NONBLOCK | SOCK_CLOEXEC;
+
+        template<typename AddrInfo>
+        class Errors
+        {
+        public:
+            Errors() { _store.reserve(16); }
+
+            std::string join() const
+            {
+                std::string result;
+                for (auto const & [error, func, ai] : _store)
+                {
+                    assert(ai);
+                    if (!result.empty()) result += "; ";
+                    result += std::format("{} ({}): {}", *ai, func, ::strerror(error));
+                }
+                return result;
+            }
+
+            template<typename... Args>
+            void emplace_back(Args && ... args)
+            {
+                _store.emplace_back(std::forward<Args>(args)...);
+            }
+
+        private:
+            using Element = std::tuple<int /* errno */,
+                                       char const * /* function */,
+                                       typename AddrInfo::Value const * /* ai */>;
+            using Store = std::vector<Element>;
+
+            Store _store;
+        };
+
+    public:
+        using Sptr = std::shared_ptr<Socket>;
+        using Wptr = std::weak_ptr<Socket>;
+
+    protected:
+        using GenericFd::GenericFd;
+
+        template<typename SockAddr>
+        explicit Socket(Dispatcher & dispatcher,
+                        ThreadPool & threadPool,
+                        int fd, SockAddr const * addr,
+                        socklen_t addrlen,
+                        socket::Mode mode,
+                        socket::Type type)
+            : GenericFd(dispatcher, threadPool, fd)
+            , _mode(mode)
+            , _type(type)
+        {
+            SMOLIO_INVARIANT(addrlen <= sizeof(_address),
+                             "too large addrlen: {} > {}",
+                             addrlen, sizeof(_address));
+            SMOLIO_INVARIANT(nullptr != addr && 0 != addrlen,
+                             "no addr provided: {}/{}",
+                             addr ? "empty" : "non-empty", addrlen);
+
+            ::memset(&_address, 0, sizeof(_address));
+            std::memcpy(&_address, addr, addrlen);
+        }
+
+    public:
+        std::string describe() const override
+        {
+            return std::format("socket ({} {}), {}", _mode, _address, _type);
+        }
+
+        /**
+         * The address of client, server or bound location
+         * (depending on socket's use case).
+         * */
+        ::sockaddr_storage const & address() const { return _address; }
+
+        socket::Type const & type() const { return _type; }
+
+    public:
+        template<typename T>
+        void setSockOpt(int level, int optname, T value)
+        {
+            posix<::setsockopt, ExpectZero>(fd(), level, optname,
+                                            &value, sizeof(T));
+        }
+
+        template<typename T>
+        T getSockOpt(int level, int optname) const
+        {
+            T result = T();
+            socklen_t len = sizeof(T);
+            posix<::getsockopt, ExpectZero>(fd(), level, optname,
+                                            &result, &len);
+            return result;
+        }
+
+    public:
+        // Returns 0 in case of succees,
+        // otherwise an error code (same as in errno).
+        // Must be called with co_await.
+        auto connect(::sockaddr const * addr, socklen_t addrlen)
+        {
+            struct ConnectAwaitable
+            {
+                int tryConnect() const
+                {
+                    int result = EINTR;
+                    while (EINTR == result)
+                    {
+                        result = (0 == ::connect(_socket.fd(), _addr, _addrlen))
+                               ? 0 : errno;
+                    }
+                    return result;
+                }
+
+                bool await_ready()
+                {
+                    _errno = tryConnect();
+                    return EINPROGRESS != _errno;
+                }
+
+                void await_suspend(std::coroutine_handle<> handle)
+                {
+                    _socket.setOutputHandle(handle);
+                    _socket.setPollMode(PollMode::kOneShotOutput);
+                }
+
+                int await_resume()
+                {
+                    return _errno == EINPROGRESS ? _socket.getSockOpt<int>(SOL_SOCKET, SO_ERROR)
+                                                 : _errno;
+                }
+
+                Socket           & _socket;
+                ::sockaddr const * _addr = nullptr;
+                socklen_t const    _addrlen = 0;
+                int                _errno = 0;
+            };
+
+            return ConnectAwaitable{*this, addr, addrlen};
+        }
+
+        // TODO: implement connect timeout. Will have to track deadlines in Dispatcher,
+        //       maybe re-use Timers. Other methods are non-portable and doesn't support
+        //       exponential backoff.
+
+        // Create a new socket, attach to Dispatcher and connect (in a given ThreadPool);
+        // Must be called with co_await.
+        template<typename AddrInfo>
+        static Task<Socket::Sptr> connect(ThreadPool & threadPool,
+                                          Dispatcher & dispatcher,
+                                          AddrInfo const & addrInfo)
+        {
+            Errors<AddrInfo> errors;
+            for(auto const & ai : addrInfo)
+            {
+                // try create socket
+                int const sockFd = ::socket(ai.ai_family, ai.ai_socktype | kFlags, ai.ai_protocol);
+                if (-1 == sockFd)
+                {
+                    errors.emplace_back(errno, "::socket", &ai);
+                    continue;
+                }
+
+                // allocate Pollable and attach to Dispatcher
+                Socket::Sptr socket = dispatcher.make<Socket>(
+                    threadPool, sockFd, ai.ai_addr, ai.ai_addrlen, socket::Mode::kOutbound,
+                    socket::Type{ai.ai_family, ai.ai_socktype, ai.ai_protocol});
+
+                // perform async connect
+                int const result = co_await socket->connect(ai.ai_addr, ai.ai_addrlen);
+                if (0 == result) co_return socket;
+                errors.emplace_back(result, "::connect", &ai);
+            }
+
+            // if the creation failed after all attempts
+            SMOLIO_THROW("failed to connect: {}", errors.join());
+        }
+
+        // Create a new socket, attach to Dispatcher and connect (in the current ThreadPool);
+        // Must be called with co_await.
+        template<typename AddrInfo>
+        static Task<Socket::Sptr> connect(Dispatcher & dispatcher,
+                                          AddrInfo const & addrInfo)
+        {
+            return connect(Dispatcher::currentThreadPool(), dispatcher, addrInfo);
+        }
+
+    public:
+        // Create a new socket, bind, listen and attach to Dispatcher (in a given ThreadPool).
+        // The socket will be attached to Dispatcher.
+        template<typename AddrInfo>
+        static Socket::Sptr bindAndListen(Dispatcher & dispatcher,
+                                          ThreadPool & threadPool,
+                                          AddrInfo const & addrInfo,
+                                          bool reuseAddr = true,
+                                          bool v6Only = false)
+        {
+            Errors<AddrInfo> errors;
+            for(auto const & ai : addrInfo)
+            {
+                // try create socket
+                int const sockFd = ::socket(ai.ai_family, ai.ai_socktype | kFlags, ai.ai_protocol);
+                if (-1 == sockFd)
+                {
+                    errors.emplace_back(errno, "::socket", &ai);
+                    continue;
+                }
+
+                // allocate Pollable
+                Socket::Sptr socket = dispatcher.make<Socket>(
+                    threadPool, sockFd, ai.ai_addr, ai.ai_addrlen, socket::Mode::kAcceptor,
+                    socket::Type{ai.ai_family, ai.ai_socktype, ai.ai_protocol});
+
+                // setup options
+                if (reuseAddr)
+                    socket->setSockOpt<int>(SOL_SOCKET, SO_REUSEADDR, 1);
+
+                if (AF_INET6 == ai.ai_family && v6Only)
+                    socket->setSockOpt<int>(IPPROTO_IPV6, IPV6_V6ONLY, 1);
+
+                // try to bind
+                if (0 != ::bind(socket->fd(), ai.ai_addr, ai.ai_addrlen))
+                {
+                    errors.emplace_back(errno, "::bind", &ai);
+                    continue;
+                }
+
+                // try to listen
+                if (0 != ::listen(socket->fd(), SOMAXCONN))
+                {
+                    errors.emplace_back(errno, "::listen", &ai);
+                    continue;
+                }
+
+                socket->setPollMode(PollMode::kLevelInput);
+
+                // return
+                return socket;
+            }
+
+            // if the creation failed after all attempts
+            SMOLIO_THROW("failed to bind and listen: {}", errors.join());
+        }
+
+        // Just as bindAndListen(ThreadPool &, ...), but the Socket will be bound
+        // to the current ThreadPool.
+        template<typename AddrInfo>
+        static Socket::Sptr bindAndListen(Dispatcher & dispatcher,
+                                          AddrInfo const & addrInfo,
+                                          bool reuseAddr = true,
+                                          bool v6Only = false)
+        {
+            return bindAndListen(dispatcher, Dispatcher::currentThreadPool(), addrInfo,
+                                 reuseAddr, v6Only);
+        }
+
+    public:
+        // Accept an incoming connection. Should be called after the Socket
+        // has been created by bindAndListen().
+        // Newly created Socket will be bound to a given ThreadPool.
+        // It will be attached to Dispatcher.
+        // Returns empty Sptr in case of broken
+        // Must be called with co_await.
+        auto accept(ThreadPool & threadPool)
+        {
+            struct AcceptAwaitable
+            {
+                int tryAccept()
+                {
+                    auto * sa = reinterpret_cast<::sockaddr *>(&_acceptedAddr);
+                    int result = -1;
+                    do
+                    {
+                        ::socklen_t len = sizeof(_acceptedAddr);
+                        result = ::accept4(_acceptor.fd(), sa, &len, kFlags);
+                    } while(-1 == result && EINTR == errno);
+                    return result;
+                }
+
+                bool await_ready()
+                {
+                    _acceptedFd = tryAccept();
+                    _errno = errno;
+                    return _acceptedFd >= 0 || (EAGAIN != errno && EWOULDBLOCK != errno);
+                }
+
+                void await_suspend(std::coroutine_handle<> handle)
+                {
+                    _acceptor.setInputHandle(handle);
+                    // NOTE: doesn't change setPollMode, because
+                    //       it is already set in bindAndListen.
+                }
+
+                Socket::Sptr await_resume()
+                {
+                    if (_acceptedFd >= 0)
+                    {
+                        return _acceptor.dispatcher().make<Socket>(
+                            _threadPool, _acceptedFd, &_acceptedAddr,
+                            sizeof(_acceptedAddr), socket::Mode::kIncoming,
+                            _acceptor.type());
+                    }
+                    else if (EAGAIN == _errno || EWOULDBLOCK != errno || ECONNABORTED == _errno)
+                    {
+                        return {}; // non-terminal case, can be to retried
+                    }
+                    SMOLIO_THROW("::accept4 failed: {}", ::strerror(errno));
+                }
+
+                Socket &           _acceptor;
+                ThreadPool &       _threadPool;
+                int                _acceptedFd = -1;
+                int                _errno = 0;
+                ::sockaddr_storage _acceptedAddr{};
+            };
+
+            return AcceptAwaitable{*this, threadPool};
+        }
+
+        // Just as accept(ThreadPool &), but new Sockets will be bound
+        // to the current ThreadPool.
+        auto accept()
+        {
+            return accept(Dispatcher::currentThreadPool());
+        }
+
+    private:
+        ::sockaddr_storage _address;
+        socket::Mode const _mode;
+        socket::Type const _type;
+    };
+}

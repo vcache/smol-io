@@ -1,0 +1,357 @@
+#include <smolio/core/coro.hpp>
+
+#include <smolio/core/coro/task.hpp>
+#include <smolio/core/errors.hpp>
+#include <smolio/core/logging.hpp>
+#include <smolio/core/thread-pool.hpp>
+
+#include <core/coro/periodic-instance.hpp>
+
+#include <fcntl.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <csignal>
+#include <cstring>
+#include <errno.h>
+#include <limits>
+
+namespace smolio::core
+{
+    // Pollable
+
+    Pollable::~Pollable()
+    {
+        forgetFd();
+    }
+
+    bool Pollable::nonBlocking() const
+    {
+        int const flags = posix<::fcntl, ExpectNonNegative>(fd(), F_GETFL, 0);
+        return (flags & O_NONBLOCK) != 0;
+    }
+
+    void Pollable::setPollMode(PollMode pollMode)
+    {
+        uint32_t const kMandatory = EPOLLERR | EPOLLHUP;
+
+        switch(pollMode)
+        {
+            case PollMode::kNone:
+                _dispatcher.update(*this, 0);
+                break;
+
+            case PollMode::kEdgeFullDuplex:
+                _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLOUT | EPOLLET);
+                break;
+
+            case PollMode::kOneShotInput:
+                _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLONESHOT);
+                break;
+
+            case PollMode::kOneShotOutput:
+                _dispatcher.update(*this, kMandatory | EPOLLOUT | EPOLLONESHOT);
+                break;
+
+            case PollMode::kLevelInput:
+                _dispatcher.update(*this, kMandatory | EPOLLIN);
+                break;
+
+            case PollMode::kEdgeInput:
+                _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLET);
+                break;
+        }
+    }
+
+    void Pollable::forgetFd()
+    {
+        _dispatcher.detach(*this);
+        _fd = -1;
+    }
+
+    // OwnedPollable
+
+    OwnedPollable::~OwnedPollable()
+    {
+        if (int const fd = Pollable::fd();
+            fd >= 0) // NOTE: copy fd() for forget+close call
+        {
+            forgetFd();
+            if (-1 == ::close(fd))
+            {
+                // NOTE: don't throw since it is destructor
+                SMOLIO_ERROR("failed to ::close({}): {}",
+                             fd, ::strerror(errno));
+            }
+        }
+    }
+
+    // Dispatcher
+
+    Dispatcher::Dispatcher() try
+    {
+        // disable signals
+        std::signal(SIGPIPE, SIG_IGN);
+
+        // setup epoll infrastructure
+        _epollFd = posix<::epoll_create1, ExpectNonNegative>(0);
+
+        // setup epoll's notificator routines
+        _eventFd = posix<::eventfd, ExpectNonNegative>(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        ::epoll_event event
+        {
+            .events = EPOLLIN,
+            .data = ::epoll_data{.fd = _eventFd},
+        };
+        posix<::epoll_ctl, ExpectZero>(_epollFd, EPOLL_CTL_ADD, _eventFd, &event);
+    }
+    catch(...)
+    {
+        ::close(_epollFd);
+        ::close(_eventFd);
+        _epollFd = _eventFd = -1;
+        throw;
+    }
+
+    Dispatcher::~Dispatcher()
+    {
+        shutdown();
+
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            _pollables.clear();
+        }
+
+        ::close(_epollFd);
+        _epollFd = -1;
+
+        ::close(_eventFd);
+        _eventFd = -1;
+    }
+
+    void Dispatcher::notifyEventFd()
+    {
+        // Always ready for write, won't write less then 8 bytes,
+        // unless some error happened.
+        assert(_eventFd >= 0);
+        uint64_t const v = 1;
+        auto const written = posix<::write, ExpectNonNegative>(_eventFd, &v, sizeof(v));
+        SMOLIO_INVARIANT(sizeof(v) == written, "write wrote {} bytes instead {}",
+                         written, sizeof(v));
+    }
+
+    void Dispatcher::drainEventFd()
+    {
+        assert(_eventFd >= 0);
+        uint64_t result = 0;
+        auto const read = posix<::read, ExpectNonNegative>(_eventFd, &result, sizeof(result));
+        SMOLIO_INVARIANT(sizeof(result) == read, "read read {} bytes instead {}",
+                         read, sizeof(result));
+    }
+
+    void Dispatcher::attach(Pollable & pollable)
+    {
+        SMOLIO_INVARIANT(pollable.fd() >= 0, "cannot attach invalid fd: {} ({})",
+                         pollable.fd(), pollable.describe());
+
+        // insert Pollable into the internal storage
+        auto weak = pollable.weak_from_this();
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            _pollables.resize(std::max<size_t>(_pollables.size(), pollable.fd() + 1));
+            _pollables[pollable.fd()] = std::move(weak);
+        }
+
+        // register Pollable's fd in epoll queue
+        ::epoll_event event
+        {
+            .events = 0,
+            .data = ::epoll_data{.fd = pollable.fd()},
+        };
+        posix<::epoll_ctl, ExpectZero>(_epollFd, EPOLL_CTL_ADD,
+                                       pollable.fd(), &event);
+    }
+
+    void Dispatcher::detach(Pollable const & pollable)
+    {
+        if (pollable.fd() >= 0)
+        {
+            posix<::epoll_ctl, ExpectZero>(_epollFd, EPOLL_CTL_DEL,
+                                           pollable.fd(), nullptr);
+        }
+    }
+
+    void Dispatcher::update(Pollable & pollable, uint32_t events)
+    {
+        assert(attached(pollable));
+
+        uint32_t expected = pollable._events.load(std::memory_order_acquire);
+        while (expected != events)
+        {
+            ::epoll_event event
+            {
+                .events = events,
+                .data = ::epoll_data{.fd = pollable.fd()},
+            };
+            posix<::epoll_ctl, ExpectZero>(_epollFd, EPOLL_CTL_MOD,
+                                           pollable.fd(), &event);
+
+            if (pollable._events.compare_exchange_weak(expected, events,
+                                                       std::memory_order_acq_rel,
+                                                       std::memory_order_acquire))
+            {
+                break;
+            }
+        }
+    }
+
+    bool Dispatcher::attached(Pollable const & p) const
+    {
+        SMOLIO_INVARIANT(p.fd() >= 0, "bad fd: {} ({})", p.fd(), p.describe());
+        size_t const index = static_cast<size_t>(p.fd());
+
+        std::unique_lock<std::mutex> lock(_mutex);
+        return index < _pollables.size() &&
+               _pollables[index].lock() == p.shared_from_this();
+    }
+
+    template<typename T>
+    void Dispatcher::setTimer(Timepoint deadline, T && data)
+    {
+        bool const wasEmpty = _timers.empty();
+        _timers.add(deadline, std::forward<T>(data));
+        if (wasEmpty || deadline < _timers.deadline())
+        {
+            notifyEventFd();
+        }
+    }
+
+    void Dispatcher::setSleeper(Timepoint tp, Sleeper && sleeper)
+    {
+        setTimer(tp, std::move(sleeper));
+    }
+
+    ThreadPool & Dispatcher::currentThreadPool()
+    {
+        return ThreadPool::current();
+    }
+
+    Dispatcher::PeriodicToken Dispatcher::schedule(ThreadPool & threadPool,
+                                                   PeriodicParams const & params,
+                                                   PeriodicCallback callback)
+    {
+        auto result = std::make_shared<PeriodicInstance>(threadPool, params, callback);
+        setTimer(result->deadline(), std::weak_ptr<PeriodicInstance>(result));
+        return result;
+    }
+
+    void Dispatcher::run()
+    {
+        static constexpr int kMaxEvents = 128;
+
+        ::epoll_event events[kMaxEvents];
+        setWorking(true);
+
+        while (working())
+        {
+            // calculate closest timer
+            ::timespec timeout{1, 0};
+            _timers.calcDeadline(now(), timeout);
+
+            // run epoll wait
+            int const count = ::epoll_pwait2(_epollFd, events, kMaxEvents, &timeout, nullptr);
+
+            // fire expired timers
+            for (auto const now = core::now(); _timers.topExpired(now);)
+            {
+                std::visit(Overloaded
+                {
+                    [this](std::weak_ptr<PeriodicInstance> const & wperiodic)
+                    {
+                        if (auto periodic = wperiodic.lock(); periodic)
+                        {
+                            ThreadPool & threadPool = periodic->threadPool();
+                            threadPool.enqueue(wperiodic, periodic->callback());
+
+                            periodic->increase();
+                            if (!periodic->expired())
+                            {
+                                // NOTE: adding timer w/o notificator, because
+                                //       calcDeadline will be called at next iteration
+                                _timers.add(periodic->deadline(), wperiodic);
+                            }
+                        }
+                    },
+                    [](Sleeper const & sleeper)
+                    {
+                        assert(sleeper.second);
+                        sleeper.second->enqueue(sleeper.first);
+                    },
+                }, _timers.popTop());
+            }
+
+            // process handled descriptors
+            if(-1 == count)
+            {
+                if (EINTR != errno) // EINTR is a signal or timeout, just skip it
+                {
+                    SMOLIO_THROW("epoll_wait failed ({}): {}",
+                                 _epollFd, ::strerror(errno));
+                }
+            }
+            else
+            {
+                for(int i = 0; i < count; ++i)
+                {
+                    ::epoll_event const & event = events[i];
+
+                    // special case for _eventFd
+                    if (event.data.fd == _eventFd)
+                    {
+                        drainEventFd();
+                        continue;
+                    }
+
+                    // try fetch Pollable
+                    Pollable::Wptr wpollable = [this, &event]
+                    {
+                        std::unique_lock<std::mutex> lock(_mutex);
+                        return _pollables[event.data.fd];
+                    }();
+
+                    // lock Pollable and enqueu processing
+                    if(Pollable::Sptr pollable = wpollable.lock();
+                       pollable)
+                    {
+                        bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
+                        ThreadPool & threadPool = pollable->_threadPool;
+
+                        if ((event.events & EPOLLIN) || isTerminal)
+                        {
+                            threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this()});
+                        }
+
+                        if ((event.events & EPOLLOUT) || isTerminal)
+                        {
+                            threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this()});
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    void Dispatcher::shutdown()
+    {
+        setWorking(false);
+        notifyEventFd();
+    }
+
+    void Dispatcher::setWorking(bool newValue)
+    {
+        _working.store(newValue, std::memory_order_release);
+        _working.notify_all();
+    }
+}
