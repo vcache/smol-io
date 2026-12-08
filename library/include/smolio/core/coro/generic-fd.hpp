@@ -117,7 +117,7 @@ namespace smolio::core::coro
         public:
             bool await_ready(int attempts = 10)
             {
-                SMOLIO_INVARIANT(attempts > 0, "failed to read (EINTR loop)");
+                SMOLIO_INVARIANT(attempts > 0, "failed to write (EINTR loop)");
 
                 assert(_buffer);
                 assert(_count >= _written);

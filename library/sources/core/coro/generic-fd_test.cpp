@@ -46,4 +46,70 @@ namespace smolio::core::coro::test
         auto result = task().runSync();
         EXPECT_EQ(result, (std::vector<uint8_t>{1, 2, 3, 4, 5}));
     }
+
+    TEST(GenericFd, HandleConflictRecovery)
+    {
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto readSide = disp->make<GenericFd>(threadPool, fds[0]);
+
+        std::atomic<int> conflictsCaught = 0;
+        std::atomic<int> readsCompleted = 0;
+
+        auto makeReader = [&]() -> Task<void>
+        {
+            uint8_t byte = 0;
+            try
+            {
+                co_await readSide->read(&byte, 1);
+                ++readsCompleted;
+            }
+            catch (Exception const &)
+            {
+                ++conflictsCaught;
+            }
+        };
+
+        auto t1 = makeReader();
+        auto t2 = makeReader();
+        t1.runAsync(threadPool);
+        t2.runAsync(threadPool);
+
+        // Wait until one task catches the conflict and finishes
+        while (conflictsCaught.load() == 0)
+        {
+            std::this_thread::yield();
+        }
+
+        EXPECT_EQ(conflictsCaught.load(), 1);
+
+        // Write byte to unblock the remaining suspended reader
+        uint8_t val = 42;
+        posix<::write, ExpectNonNegative>(fds[1], &val, 1);
+
+        t1.getAsync();
+        t2.getAsync();
+
+        EXPECT_EQ(readsCompleted.load(), 1);
+        EXPECT_EQ(conflictsCaught.load(), 1);
+
+        // After previous conflict resolution, subsequent read must succeed without throwing
+        auto subsequentRead = [&]() -> Task<void>
+        {
+            uint8_t writeVal = 84;
+            posix<::write, ExpectNonNegative>(fds[1], &writeVal, 1);
+            uint8_t byte = 0;
+            co_await readSide->read(&byte, 1);
+            EXPECT_EQ(byte, writeVal);
+        };
+
+        EXPECT_NO_THROW(subsequentRead().runSync(threadPool));
+
+        ::close(fds[1]);
+    }
 }

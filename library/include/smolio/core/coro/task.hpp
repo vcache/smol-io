@@ -149,11 +149,15 @@ namespace smolio::core::coro
         }
 
     public:
-        // Run in the current thread
+        // Run in the current thread (cannot suspend on
+        // timers, io or anything requires ThreadPool).
         Result runSync()
         {
             assert(_handle);
             _handle.resume();
+            SMOLIO_INVARIANT(_handle.done(),
+                "runSync() cannot be used with tasks that suspend; "
+                "use runSync(ThreadPool &) or runAsync(ThreadPool &)");
             _handle.promise().maybeRethrow();
             if constexpr(!std::is_same_v<void, Result>)
             {

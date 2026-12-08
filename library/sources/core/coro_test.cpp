@@ -218,4 +218,66 @@ namespace smolio::core::test
 
         EXPECT_TRUE(allAligned);
     }
+
+    TEST(Dispatcher, EarlierTimerWakesDispatcher)
+    {
+        using namespace std::chrono_literals;
+
+        ThreadPool threadPool(1);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        // Schedule a long timer first so epoll has a long timeout
+        auto token = disp->schedule(threadPool,
+            PeriodicParams
+            {
+                ._period = Duration(),
+                ._startAfter = now() + 2s,
+                ._repeats = 1,
+            },
+            []() {});
+
+        // Schedule a short sleeper: it must wake Dispatcher immediately
+        auto shortTask = [&]() -> coro::Task<Duration>
+        {
+            Timepoint begin = now();
+            co_await disp->sleepFor(50ms);
+            co_return now() - begin;
+        };
+
+        auto duration = shortTask().runSync(threadPool);
+        token.reset();
+
+        EXPECT_GE(duration, 50ms);
+        EXPECT_LE(duration, 500ms);
+    }
+
+    TEST(Task, RunSyncStrictlySynchronous)
+    {
+        auto syncTask = []() -> coro::Task<int>
+        {
+            co_return 42;
+        };
+
+        int const res = syncTask().runSync();
+        EXPECT_EQ(res, 42);
+    }
+
+    TEST(Task, RunSyncSuspensionThrows)
+    {
+        struct SuspendOnce
+        {
+            bool await_ready() const noexcept { return false; }
+            void await_suspend(std::coroutine_handle<>) const noexcept {}
+            void await_resume() const noexcept {}
+        };
+
+        auto suspendingTask = []() -> coro::Task<int>
+        {
+            co_await SuspendOnce{};
+            co_return 42;
+        };
+
+        EXPECT_THROW(suspendingTask().runSync(), Exception);
+    }
 }

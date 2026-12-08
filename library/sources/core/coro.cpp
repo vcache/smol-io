@@ -120,7 +120,7 @@ namespace smolio::core
         shutdown();
 
         {
-            std::unique_lock<std::mutex> lock(_mutex);
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
             _pollables.clear();
         }
 
@@ -159,7 +159,7 @@ namespace smolio::core
         // insert Pollable into the internal storage
         auto weak = pollable.weak_from_this();
         {
-            std::unique_lock<std::mutex> lock(_mutex);
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
             _pollables.resize(std::max<size_t>(_pollables.size(), pollable.fd() + 1));
             _pollables[pollable.fd()] = std::move(weak);
         }
@@ -174,12 +174,21 @@ namespace smolio::core
                                        pollable.fd(), &event);
     }
 
-    void Dispatcher::detach(Pollable const & pollable)
+    void Dispatcher::detach(Pollable const & pollable) noexcept
     {
-        if (pollable.fd() >= 0)
+        int const fd = pollable.fd();
+        if (fd >= 0 && _epollFd >= 0)
         {
-            posix<::epoll_ctl, ExpectZero>(_epollFd, EPOLL_CTL_DEL,
-                                           pollable.fd(), nullptr);
+            if (0 != ::epoll_ctl(_epollFd, EPOLL_CTL_DEL, fd, nullptr))
+            {
+                SMOLIO_ERROR("::epoll_ctl failed: {}", ::strerror(errno));
+            }
+
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
+            if (static_cast<size_t>(fd) < _pollables.size())
+            {
+                _pollables[fd].reset();
+            }
         }
     }
 
@@ -212,7 +221,7 @@ namespace smolio::core
         SMOLIO_INVARIANT(p.fd() >= 0, "bad fd: {} ({})", p.fd(), p.describe());
         size_t const index = static_cast<size_t>(p.fd());
 
-        std::unique_lock<std::mutex> lock(_mutex);
+        std::unique_lock<std::mutex> lock(_pollablesMutex);
         return index < _pollables.size() &&
                _pollables[index].lock() == p.shared_from_this();
     }
@@ -220,9 +229,13 @@ namespace smolio::core
     template<typename T>
     void Dispatcher::setTimer(Timepoint deadline, T && data)
     {
-        bool const wasEmpty = _timers.empty();
-        _timers.add(deadline, std::forward<T>(data));
-        if (wasEmpty || deadline < _timers.deadline())
+        bool isEarlier = false;
+        {
+            std::unique_lock<std::mutex> lock(_timersMutex);
+            isEarlier = _timers.empty() || deadline < _timers.deadline();
+            _timers.add(deadline, std::forward<T>(data));
+        }
+        if (isEarlier)
         {
             notifyEventFd();
         }
@@ -254,17 +267,29 @@ namespace smolio::core
         ::epoll_event events[kMaxEvents];
         setWorking(true);
 
+        std::vector<Timer> expired;
         while (working())
         {
             // calculate closest timer
             ::timespec timeout{1, 0};
-            _timers.calcDeadline(now(), timeout);
+            {
+                std::unique_lock<std::mutex> lock(_timersMutex);
+                _timers.calcDeadline(now(), timeout);
+            }
 
             // run epoll wait
             int const count = ::epoll_pwait2(_epollFd, events, kMaxEvents, &timeout, nullptr);
 
             // fire expired timers
-            for (auto const now = core::now(); _timers.topExpired(now);)
+            {
+                auto const now = core::now();
+                expired.clear();
+                std::unique_lock<std::mutex> lock(_timersMutex);
+                while (_timers.topExpired(now))
+                    expired.push_back(_timers.popTop());
+            }
+
+            for (auto const & timer : expired)
             {
                 std::visit(Overloaded
                 {
@@ -278,9 +303,7 @@ namespace smolio::core
                             periodic->increase();
                             if (!periodic->expired())
                             {
-                                // NOTE: adding timer w/o notificator, because
-                                //       calcDeadline will be called at next iteration
-                                _timers.add(periodic->deadline(), wperiodic);
+                                setTimer(periodic->deadline(), wperiodic);
                             }
                         }
                     },
@@ -289,7 +312,7 @@ namespace smolio::core
                         assert(sleeper.second);
                         sleeper.second->enqueue(sleeper.first);
                     },
-                }, _timers.popTop());
+                }, timer);
             }
 
             // process handled descriptors
@@ -317,7 +340,7 @@ namespace smolio::core
                     // try fetch Pollable
                     Pollable::Wptr wpollable = [this, &event]
                     {
-                        std::unique_lock<std::mutex> lock(_mutex);
+                        std::unique_lock<std::mutex> lock(_pollablesMutex);
                         return _pollables[event.data.fd];
                     }();
 

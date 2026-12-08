@@ -135,4 +135,29 @@ namespace smolio::core::coro::test
 
         threadPool.shutdown();
     }
+
+    TEST(Socket, AcceptFatalErrorThrows)
+    {
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        // Create an unbound, non-listening socket
+        int const sockFd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+        ASSERT_GE(sockFd, 0);
+
+        ::sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        auto notListening = disp->make<Socket>(
+            threadPool, sockFd, &sa, sizeof(sa), socket::Mode::kAcceptor,
+            socket::Type{AF_INET, SOCK_STREAM, IPPROTO_TCP});
+
+        auto task = [&]() -> Task<void>
+        {
+            // Calling accept on a socket that is not listening must throw Exception (EINVAL)
+            co_await notListening->accept();
+        };
+
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+    }
 }

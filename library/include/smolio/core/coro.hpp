@@ -111,9 +111,9 @@ namespace smolio::core
         using AtomicCoroHandle = std::atomic<std::coroutine_handle<>>;
 
         void setHandle(AtomicCoroHandle & current,
-                       AtomicCoroHandle newHandle)
+                       std::coroutine_handle<> newHandle)
         {
-            static std::coroutine_handle<> expected = nullptr;
+            std::coroutine_handle<> expected = nullptr;
             if (!current.compare_exchange_strong(expected, newHandle,
                                                  std::memory_order_acq_rel,
                                                  std::memory_order_acquire))
@@ -165,7 +165,7 @@ namespace smolio::core
     // This class is thread-safe with the following nuance:
     //  - assuming attach/update/detach/attached won't be called for the same Pollable
     //    from different threads (that makes no sense!), so that, syscalls can be done
-    //    without having _mutex locked.
+    //    without having _pollablesMutex locked.
     class Dispatcher
     {
         Dispatcher(Dispatcher const &)= delete;
@@ -248,7 +248,7 @@ namespace smolio::core
         // While atteached, Dispatcher will hold a copy of Pollable::Sptr,
         // and thus will extend Pollable's lifetime.
         void attach(Pollable &);
-        void detach(Pollable const &);
+        void detach(Pollable const &) noexcept; // supposed to be called from dtor
         void update(Pollable &, uint32_t events);
 
     private:
@@ -290,7 +290,8 @@ namespace smolio::core
         core::Timers<Timer> _timers;
         std::atomic<bool>   _working = false;
 
-        mutable std::mutex  _mutex; // for _pollables
+        mutable std::mutex  _pollablesMutex;
+        mutable std::mutex  _timersMutex;
 
         friend class Pollable;
     };
