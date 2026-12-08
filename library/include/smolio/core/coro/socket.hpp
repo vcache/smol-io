@@ -326,11 +326,11 @@ namespace smolio::core::coro
                             sizeof(_acceptedAddr), socket::Mode::kIncoming,
                             _acceptor.type());
                     }
-                    else if (EAGAIN == _errno || EWOULDBLOCK != errno || ECONNABORTED == _errno)
+                    else if (EAGAIN == _errno || EWOULDBLOCK == _errno || ECONNABORTED == _errno)
                     {
                         return {}; // non-terminal case, can be to retried
                     }
-                    SMOLIO_THROW("::accept4 failed: {}", ::strerror(errno));
+                    SMOLIO_THROW("::accept4 failed: {}", ::strerror(_errno));
                 }
 
                 Socket &           _acceptor;

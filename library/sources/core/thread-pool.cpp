@@ -7,11 +7,11 @@
 namespace smolio::core
 {
     ThreadPool::ThreadPool(size_t threadCount)
-        : _threadCount(threadCount == 0 ? std::thread::hardware_concurrency()
+        : _threadCount(0 == threadCount ? std::max<size_t>(1, std::thread::hardware_concurrency())
                                         : threadCount)
         , _initBarrier(_threadCount)
     {
-        _threads.reserve(threadCount);
+        _threads.reserve(_threadCount);
         for(size_t i = 0; i < _threadCount; ++i)
         {
             _threads.emplace_back(
@@ -112,7 +112,7 @@ namespace smolio::core
             if (stoken.stop_requested()) break;
 
             assert(!_queue.empty());
-            Element current = _queue.front();
+            Element current = std::move(_queue.front());
             _queue.pop_front();
 
             lock.unlock();
