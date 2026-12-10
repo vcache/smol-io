@@ -96,7 +96,7 @@ namespace smolio::core
         std::signal(SIGPIPE, SIG_IGN);
 
         // setup epoll infrastructure
-        _epollFd = posix<::epoll_create1, ExpectNonNegative>(0);
+        _epollFd = posix<::epoll_create1, ExpectNonNegative>(EPOLL_CLOEXEC);
 
         // setup epoll's notificator routines
         _eventFd = posix<::eventfd, ExpectNonNegative>(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -338,15 +338,18 @@ namespace smolio::core
                     }
 
                     // try fetch Pollable
-                    Pollable::Wptr wpollable = [this, &event]
+                    Pollable::Sptr pollable = [this, &event]
                     {
                         std::unique_lock<std::mutex> lock(_pollablesMutex);
-                        return _pollables[event.data.fd];
+                        if (static_cast<size_t>(event.data.fd) < _pollables.size())
+                        {
+                            return _pollables[event.data.fd].lock();
+                        }
+                        return Pollable::Sptr{};
                     }();
 
-                    // lock Pollable and enqueu processing
-                    if(Pollable::Sptr pollable = wpollable.lock();
-                       pollable)
+                    // enqueue processing if Pollable is alive
+                    if(pollable)
                     {
                         bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
                         ThreadPool & threadPool = pollable->_threadPool;
