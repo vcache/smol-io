@@ -168,6 +168,14 @@ struct std::formatter<::addrinfo>
     {
         switch(addr.ai_family)
         {
+            case AF_UNSPEC:
+                return std::format_to(ctx.out(), "unspec");
+
+            case AF_UNIX:
+                SMOLIO_INVARIANT(nullptr != addr.ai_addr, "empty ai_addr");
+                return std::format_to(ctx.out(), "unix:{}",
+                                      reinterpret_cast<::sockaddr_un const &>(*addr.ai_addr));
+
             case AF_INET:
                 SMOLIO_INVARIANT(nullptr != addr.ai_addr, "empty ai_addr");
                 return std::format_to(ctx.out(), "{}",

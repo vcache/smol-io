@@ -224,4 +224,29 @@ namespace smolio::core::coro::test
         EXPECT_NE(info1.begin(), info1.end());
         EXPECT_EQ(info2.begin(), info2.end());
     }
+
+    TEST(Resolve, ForwardIteratorConcepts)
+    {
+        static_assert(std::forward_iterator<NetDbAddrInfo::Iterator>);
+        static_assert(std::forward_iterator<UnixSocketAddrInfo::Iterator>);
+
+        UnixSocketAddrInfo unixInfo("/tmp/test.sock");
+        EXPECT_EQ(std::ranges::distance(unixInfo), 1);
+    }
+
+    TEST(Resolve, FormatAddrInfoUnixAndUnspec)
+    {
+        ::addrinfo unspecAi{};
+        unspecAi.ai_family = AF_UNSPEC;
+        EXPECT_EQ(std::format("{}", unspecAi), "unspec");
+
+        ::sockaddr_un sun{};
+        sun.sun_family = AF_UNIX;
+        std::strncpy(sun.sun_path, "/tmp/sock", sizeof(sun.sun_path) - 1);
+
+        ::addrinfo unixAi{};
+        unixAi.ai_family = AF_UNIX;
+        unixAi.ai_addr = reinterpret_cast<::sockaddr *>(&sun);
+        EXPECT_EQ(std::format("{}", unixAi), "unix:/tmp/sock");
+    }
 }

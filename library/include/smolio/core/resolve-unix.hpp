@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <string>
 
 namespace smolio::core
@@ -61,12 +62,6 @@ namespace smolio::core
         }
 
     public:
-        auto begin() const { return Iterator(&_data); }
-        auto end() const { return Iterator(nullptr); }
-
-        using Value = AiData;
-
-    private:
         class Iterator
         {
         public:
@@ -76,6 +71,8 @@ namespace smolio::core
             using pointer           = AiData const *;
             using reference         = AiData const &;
 
+            Iterator() = default;
+
             explicit Iterator(AiData const * addrinfo)
                 : _addrinfo(addrinfo)
             {}
@@ -84,7 +81,7 @@ namespace smolio::core
 
             AiData const * operator->() const { assert(_addrinfo); return _addrinfo; }
 
-            Iterator operator++()
+            Iterator & operator++()
             {
                 assert(_addrinfo);
                 _addrinfo = nullptr;
@@ -99,14 +96,17 @@ namespace smolio::core
                 return result;
             }
 
-            bool operator==(Iterator const & other) const
-            {
-                return _addrinfo == other._addrinfo;
-            }
+            bool operator==(Iterator const & other) const = default;
 
         private:
             AiData const * _addrinfo = nullptr;
         };
+
+    public:
+        auto begin() const { return Iterator(&_data); }
+        auto end() const { return Iterator(nullptr); }
+
+        using Value = AiData;
 
     private:
         ::sockaddr_un _addr{};

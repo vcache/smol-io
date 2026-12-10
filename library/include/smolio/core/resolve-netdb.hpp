@@ -65,12 +65,6 @@ namespace smolio::core
         }
 
     public:
-        auto begin() const { return Iterator(_addrinfo); }
-        auto end() const { return Iterator(nullptr); }
-
-        using Value = ::addrinfo;
-
-    private:
         class Iterator
         {
         public:
@@ -80,6 +74,8 @@ namespace smolio::core
             using pointer           = ::addrinfo const *;
             using reference         = ::addrinfo const &;
 
+            Iterator() = default;
+
             explicit Iterator(::addrinfo const * addrinfo)
                 : _addrinfo(addrinfo)
             {}
@@ -88,7 +84,7 @@ namespace smolio::core
 
             ::addrinfo const * operator->() const { assert(_addrinfo); return _addrinfo; }
 
-            Iterator operator++()
+            Iterator & operator++()
             {
                 assert(_addrinfo);
                 _addrinfo = _addrinfo->ai_next;
@@ -103,16 +99,21 @@ namespace smolio::core
                 return result;
             }
 
-            bool operator==(Iterator const & other) const
-            {
-                return _addrinfo == other._addrinfo;
-            }
+            bool operator==(Iterator const & other) const = default;
 
         private:
             ::addrinfo const * _addrinfo = nullptr;
         };
 
+    public:
+        auto begin() const { return Iterator(_addrinfo); }
+        auto end() const { return Iterator(nullptr); }
+
+        using Value = ::addrinfo;
+
     private:
         ::addrinfo * _addrinfo = nullptr;
     };
+
+    static_assert(std::forward_iterator<NetDbAddrInfo::Iterator>);
 }
