@@ -36,6 +36,19 @@ namespace smolio::core::test
         EXPECT_THROW((fetchFields<YAML::Node>(config, "arguments")), Exception);
     }
 
+    TEST(Daemon, NullMandatoryFieldThrows)
+    {
+        YAML::Node config = YAML::Load("arguments: null");
+        EXPECT_THROW((fetchFields<YAML::Node>(config, "arguments")), Exception);
+    }
+
+    TEST(Daemon, NullOptionalFieldReturnsNullopt)
+    {
+        YAML::Node config = YAML::Load("opt: null");
+        auto [opt] = fetchFields<std::optional<std::string>>(config, "opt");
+        EXPECT_FALSE(opt.has_value());
+    }
+
     TEST(Daemon, ParseDurationWithSpaces)
     {
         YAML::Node node = YAML::Load(" 10ms ");

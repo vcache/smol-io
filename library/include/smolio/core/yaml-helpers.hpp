@@ -21,7 +21,7 @@ namespace YAML
         static bool decode(Node const & node,
                            std::optional<T> & rhs)
         {
-            if (node.IsDefined())
+            if (node.IsDefined() && !node.IsNull())
             {
                 rhs = node.as<T>();
             }
@@ -112,12 +112,13 @@ namespace smolio::core
             YAML::Node value = node[name];
             if constexpr(IsOptional<T>::value)
             {
-                if (!value.IsDefined()) return std::nullopt;
+                if (!value.IsDefined() || value.IsNull()) return std::nullopt;
                 return value.as<typename T::value_type>();
             }
             else
             {
-                SMOLIO_INVARIANT(value.IsDefined(), "mandatory field isn't defined");
+                SMOLIO_INVARIANT(value.IsDefined() && !value.IsNull(),
+                                 "mandatory field isn't defined or is null");
                 return value.as<T>();
             }
         }
