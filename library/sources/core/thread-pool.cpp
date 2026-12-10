@@ -48,7 +48,7 @@ namespace smolio::core
     void ThreadPool::enqueue(std::weak_ptr<PeriodicInstance> wptr,
                              PeriodicCallback callback)
     {
-        enqueueElement(Periodic(std::move(wptr), callback));
+        enqueueElement(Periodic(std::move(wptr), std::move(callback)));
     }
 
     void ThreadPool::enqueue(std::coroutine_handle<> handle)

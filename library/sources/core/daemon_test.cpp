@@ -35,4 +35,11 @@ namespace smolio::core::test
         YAML::Node config = YAML::Load("{}");
         EXPECT_THROW((fetchFields<YAML::Node>(config, "arguments")), Exception);
     }
+
+    TEST(Daemon, ParseDurationWithSpaces)
+    {
+        YAML::Node node = YAML::Load(" 10ms ");
+        auto const duration = node.as<std::chrono::nanoseconds>();
+        EXPECT_EQ(duration, std::chrono::milliseconds(10));
+    }
 }

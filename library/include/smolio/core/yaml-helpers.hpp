@@ -42,12 +42,15 @@ namespace YAML
             SMOLIO_INVARIANT(node.IsScalar(), "non-scalar value");
             std::string_view const scalar = node.Scalar();
 
-            size_t const pos = scalar.find_first_not_of(" 0123456789");
+            size_t const start = scalar.find_first_not_of(" ");
+            SMOLIO_INVARIANT(start != std::string::npos, "empty scalar");
+
+            size_t const pos = scalar.find_first_not_of("0123456789", start);
             SMOLIO_INVARIANT(pos != std::string::npos,
                              "no suffix provided (ns, us, ms, s, m, h)");
 
             // parse value
-            std::string_view const valueStr = scalar.substr(0, pos);
+            std::string_view const valueStr = scalar.substr(start, pos - start);
             int64_t value = 0;
             auto [_, errorCode] = std::from_chars(valueStr.data(),
                                                   valueStr.data() + valueStr.size(),
@@ -56,7 +59,11 @@ namespace YAML
                              "failed to parse numeric value: \"{}\"", valueStr);
 
             // parse units
-            std::string_view const unitStr = scalar.substr(pos);
+            size_t const unitStart = scalar.find_first_not_of(" ", pos);
+            SMOLIO_INVARIANT(unitStart != std::string::npos,
+                             "no suffix provided (ns, us, ms, s, m, h)");
+            size_t const unitEnd = scalar.find_last_not_of(" ") + 1;
+            std::string_view const unitStr = scalar.substr(unitStart, unitEnd - unitStart);
             rhs = [unitStr, value]() -> std::chrono::nanoseconds
             {
                 if (unitStr == "ns") return std::chrono::nanoseconds(value);

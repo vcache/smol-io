@@ -32,14 +32,14 @@ namespace smolio::core
                                   PeriodicCallback callback)
             : _threadPool(threadPool)
             , _params(params)
-            , _callback(callback)
+            , _callback(std::move(callback))
             , _startTime(_params._startAfter ? *_params._startAfter : now())
             , _executed(0)
         {}
 
         ThreadPool & threadPool() const { return _threadPool; }
 
-        PeriodicCallback callback() const { return _callback; }
+        PeriodicCallback const & callback() const { return _callback; }
 
         Timepoint deadline() const
         {

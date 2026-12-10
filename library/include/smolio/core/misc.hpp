@@ -79,7 +79,9 @@ namespace smolio::core
             : _first(first)
             , _last(last)
         {
-            assert(first <= last);
+            SMOLIO_INVARIANT(first <= last,
+                             "invalid duration range: {} > {}",
+                             first.count(), last.count());
         }
 
     public:

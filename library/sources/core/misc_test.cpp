@@ -57,4 +57,10 @@ namespace smolio::core::test
         EXPECT_THAT(rd(), AllOf(Ge(first), Le(last)));
         EXPECT_THAT(rd(), AllOf(Ge(first), Le(last)));
     }
+
+    TEST(Misc, RandomDuration_InvalidRange)
+    {
+        using namespace std::chrono_literals;
+        EXPECT_THROW(RandomDuration(20s, 10s), Exception);
+    }
 }

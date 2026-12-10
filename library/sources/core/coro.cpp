@@ -255,7 +255,7 @@ namespace smolio::core
                                                    PeriodicParams const & params,
                                                    PeriodicCallback callback)
     {
-        auto result = std::make_shared<PeriodicInstance>(threadPool, params, callback);
+        auto result = std::make_shared<PeriodicInstance>(threadPool, params, std::move(callback));
         setTimer(result->deadline(), std::weak_ptr<PeriodicInstance>(result));
         return result;
     }
