@@ -193,6 +193,9 @@ struct std::formatter<::sockaddr_storage>
     {
         switch(addr.ss_family)
         {
+            case AF_UNSPEC:
+                return std::format_to(ctx.out(), "unspec");
+
             case AF_UNIX:
                 return std::format_to(ctx.out(), "unix:{}",
                                       reinterpret_cast<::sockaddr_un const &>(addr));

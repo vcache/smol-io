@@ -174,6 +174,13 @@ namespace smolio::core::coro::test
         EXPECT_EQ(std::format("{}", ss), "ip4:127.0.0.1:8080");
     }
 
+    TEST(Socket, FormatSockaddrStorageUnspec)
+    {
+        ::sockaddr_storage ss{};
+        ss.ss_family = AF_UNSPEC;
+        EXPECT_EQ(std::format("{}", ss), "unspec");
+    }
+
     TEST(Socket, AcceptAfterSuspend)
     {
         ThreadPool threadPool(2);
