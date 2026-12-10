@@ -1,4 +1,5 @@
 #include <smolio/core/daemon.hpp>
+#include <smolio/core/yaml-helpers.hpp>
 #include <smolio/core/errors.hpp>
 
 #include <gtest/gtest.h>
@@ -27,5 +28,11 @@ namespace smolio::core::test
 
         Daemon daemon(YAML::Load(kConfig));
         EXPECT_EQ(daemon.name(), "foo-bar");
+    }
+
+    TEST(Daemon, MissingMandatoryField)
+    {
+        YAML::Node config = YAML::Load("{}");
+        EXPECT_THROW((fetchFields<YAML::Node>(config, "arguments")), Exception);
     }
 }

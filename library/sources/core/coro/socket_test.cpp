@@ -160,4 +160,17 @@ namespace smolio::core::coro::test
 
         EXPECT_THROW(task().runSync(threadPool), Exception);
     }
+
+    TEST(Socket, FormatSockaddrStorage)
+    {
+        ::sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(8080);
+        posix<::inet_pton, ExpectNonNegative>(AF_INET, "127.0.0.1", &sa.sin_addr);
+
+        ::sockaddr_storage ss{};
+        std::memcpy(&ss, &sa, sizeof(sa));
+
+        EXPECT_EQ(std::format("{}", ss), "ip4:127.0.0.1:8080");
+    }
 }
