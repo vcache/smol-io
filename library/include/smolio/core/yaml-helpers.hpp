@@ -110,7 +110,7 @@ namespace smolio::core
             }
             else
             {
-                SMOLIO_INVARIANT(node.IsDefined(), "mandatory field isn't defined");
+                SMOLIO_INVARIANT(value.IsDefined(), "mandatory field isn't defined");
                 return value.as<T>();
             }
         }
