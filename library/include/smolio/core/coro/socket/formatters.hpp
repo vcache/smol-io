@@ -194,16 +194,16 @@ struct std::formatter<::sockaddr_storage>
         switch(addr.ss_family)
         {
             case AF_UNIX:
-                return std::format_to(ctx.out(), "unix:",
+                return std::format_to(ctx.out(), "unix:{}",
                                       reinterpret_cast<::sockaddr_un const &>(addr));
 
             case AF_INET:
-                return std::format_to(ctx.out(), "ip4:",
+                return std::format_to(ctx.out(), "ip4:{}",
                                       reinterpret_cast<::sockaddr_in const &>(addr));
 
 
             case AF_INET6:
-                return std::format_to(ctx.out(), "ip6:",
+                return std::format_to(ctx.out(), "ip6:{}",
                                       reinterpret_cast<::sockaddr_in6 const &>(addr));
 
             default:
