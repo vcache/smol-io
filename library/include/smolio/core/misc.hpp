@@ -136,6 +136,9 @@ namespace smolio::core
 
     class Defer final
     {
+        Defer(Defer const &) = delete;
+        Defer & operator=(Defer const &) = delete;
+
     public:
         template<typename Callback>
         explicit Defer(Callback && callback)

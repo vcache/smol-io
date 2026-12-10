@@ -1,5 +1,6 @@
 #include <smolio/core/logging.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <string_view>
@@ -13,7 +14,7 @@
 
 namespace smolio::core
 {
-    static Level kMinLevelToPrint = Level::kInfo;
+    static std::atomic<Level> kMinLevelToPrint = Level::kInfo;
 
     namespace
     {
@@ -32,12 +33,12 @@ namespace smolio::core
 
     void setVerbosity(Level minLevelToPrint)
     {
-        kMinLevelToPrint = minLevelToPrint;
+        kMinLevelToPrint.store(minLevelToPrint, std::memory_order_relaxed);
     }
 
     Level verbosity()
     {
-        return kMinLevelToPrint;
+        return kMinLevelToPrint.load(std::memory_order_relaxed);
     }
 
     std::string prefix(Level level,
