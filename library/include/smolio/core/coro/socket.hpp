@@ -63,8 +63,6 @@ namespace smolio::core::coro
         using Wptr = std::weak_ptr<Socket>;
 
     protected:
-        using GenericFd::GenericFd;
-
         template<typename SockAddr>
         explicit Socket(Dispatcher & dispatcher,
                         ThreadPool & threadPool,
@@ -357,8 +355,8 @@ namespace smolio::core::coro
         }
 
     private:
-        ::sockaddr_storage _address;
-        socket::Mode const _mode;
-        socket::Type const _type;
+        ::sockaddr_storage _address{};
+        socket::Mode const _mode = socket::Mode::kOutbound;
+        socket::Type const _type{};
     };
 }
