@@ -5,13 +5,14 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <optional>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace YAML
 {
@@ -147,12 +148,12 @@ namespace smolio::core
     {
         // General validation
         SMOLIO_INVARIANT(node.IsMap(), "not a YAML object");
-        std::unordered_set<std::string> const namesSet = { names... };
+        std::array<std::string_view, sizeof...(Result)> const allowedNames = { names... };
         for (auto const & item : node)
         {
             std::string const & fieldName = item.first.Scalar();
-            SMOLIO_INVARIANT(namesSet.contains(fieldName),
-                             "unexpected field: \"{}\"", fieldName);
+            bool const found = std::ranges::find(allowedNames, fieldName) != allowedNames.end();
+            SMOLIO_INVARIANT(found, "unexpected field: \"{}\"", fieldName);
         }
 
         // Read and parse fields
