@@ -60,7 +60,7 @@ namespace smolio::core
         NetDbAddrInfo & operator=(NetDbAddrInfo && other)
         {
             NetDbAddrInfo tmp(std::move(other));
-            std::swap(_addrinfo, other._addrinfo);
+            std::swap(_addrinfo, tmp._addrinfo);
             return *this;
         }
 

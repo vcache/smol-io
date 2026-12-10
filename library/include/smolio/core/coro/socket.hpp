@@ -319,6 +319,12 @@ namespace smolio::core::coro
 
                 Socket::Sptr await_resume()
                 {
+                    if (_acceptedFd < 0 && (EAGAIN == _errno || EWOULDBLOCK == _errno))
+                    {
+                        _acceptedFd = tryAccept();
+                        _errno = errno;
+                    }
+
                     if (_acceptedFd >= 0)
                     {
                         return _acceptor.dispatcher().make<Socket>(

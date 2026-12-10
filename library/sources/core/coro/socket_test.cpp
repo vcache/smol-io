@@ -173,4 +173,48 @@ namespace smolio::core::coro::test
 
         EXPECT_EQ(std::format("{}", ss), "ip4:127.0.0.1:8080");
     }
+
+    TEST(Socket, AcceptAfterSuspend)
+    {
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        NetDbAddrInfo addrInfo("127.0.0.1", "12346",
+                               AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        auto acceptor = Socket::bindAndListen(*disp, threadPool, addrInfo);
+
+        std::latch suspendedLatch(1);
+        auto acceptTask = [&]() -> Task<Socket::Sptr>
+        {
+            suspendedLatch.count_down();
+            co_return co_await acceptor->accept(threadPool);
+        };
+
+        auto task = acceptTask();
+        task.runAsync(threadPool);
+
+        suspendedLatch.wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        auto client = Socket::connect(threadPool, *disp, addrInfo).runSync(threadPool);
+        ASSERT_TRUE(client);
+
+        Socket::Sptr accepted = task.getAsync();
+        EXPECT_NE(accepted, nullptr);
+    }
+
+    TEST(Resolve, NetDbMoveAssignment)
+    {
+        NetDbAddrInfo info1("127.0.0.1", "8080", AF_INET, SOCK_STREAM);
+        NetDbAddrInfo info2("127.0.0.1", "9090", AF_INET, SOCK_STREAM);
+
+        EXPECT_NE(info1.begin(), info1.end());
+        EXPECT_NE(info2.begin(), info2.end());
+
+        info1 = std::move(info2);
+
+        EXPECT_NE(info1.begin(), info1.end());
+        EXPECT_EQ(info2.begin(), info2.end());
+    }
 }

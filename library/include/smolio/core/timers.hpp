@@ -58,9 +58,9 @@ namespace smolio::core
         T popTop()
         {
             assert(!_queue.empty());
-            Element top = std::move(_queue.top());
+            T data = std::move(const_cast<Element &>(_queue.top())._data);
             _queue.pop();
-            return top._data;
+            return data;
         }
 
     private:
