@@ -119,9 +119,9 @@ struct std::formatter<::sockaddr_un>
                 std::format_context & ctx) const
     {
         assert(addr.sun_family == AF_UNIX);
-        assert(addr.sun_path);
+        size_t const pathLen = ::strnlen(addr.sun_path, sizeof(addr.sun_path));
         return std::formatter<std::string>::format(
-            std::string(addr.sun_path), ctx);
+            std::string(addr.sun_path, pathLen), ctx);
     }
 };
 

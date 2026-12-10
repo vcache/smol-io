@@ -168,6 +168,7 @@ namespace smolio::core::coro
         //       exponential backoff.
 
         // Create a new socket, attach to Dispatcher and connect (in a given ThreadPool);
+        // Refs to dispatcher and addrInfo must stay alive until Task is done!
         // Must be called with co_await.
         template<typename AddrInfo>
         static Task<Socket::Sptr> connect(ThreadPool & threadPool,
@@ -201,6 +202,7 @@ namespace smolio::core::coro
         }
 
         // Create a new socket, attach to Dispatcher and connect (in the current ThreadPool);
+        // Refs to dispatcher and addrInfo must stay alive until Task is done!
         // Must be called with co_await.
         template<typename AddrInfo>
         static Task<Socket::Sptr> connect(Dispatcher & dispatcher,
@@ -211,6 +213,7 @@ namespace smolio::core::coro
 
     public:
         // Create a new socket, bind, listen and attach to Dispatcher (in a given ThreadPool).
+        // Refs to dispatcher, threadPool and addrInfo must stay alive until Task is done!
         // The socket will be attached to Dispatcher.
         template<typename AddrInfo>
         static Socket::Sptr bindAndListen(Dispatcher & dispatcher,
@@ -283,6 +286,7 @@ namespace smolio::core::coro
         // has been created by bindAndListen().
         // Newly created Socket will be bound to a given ThreadPool.
         // It will be attached to Dispatcher.
+        // Ref to threadPoll must stay alive until Task is done!
         // Returns empty Sptr in case of broken
         // Must be called with co_await.
         auto accept(ThreadPool & threadPool)

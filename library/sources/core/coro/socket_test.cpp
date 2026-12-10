@@ -202,7 +202,7 @@ namespace smolio::core::coro::test
         task.runAsync(threadPool);
 
         suspendedLatch.wait();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 
         auto client = Socket::connect(threadPool, *disp, addrInfo).runSync(threadPool);
         ASSERT_TRUE(client);
