@@ -263,9 +263,10 @@ namespace smolio::core
     void Dispatcher::run()
     {
         static constexpr int kMaxEvents = 128;
-
         ::epoll_event events[kMaxEvents];
+
         setWorking(true);
+        Defer dropWorking([this] { setWorking(false); });
 
         std::vector<Timer> expired;
         while (working())

@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <random>
@@ -129,6 +130,25 @@ namespace smolio::core
     struct Overloaded: Ts...
     {
         using Ts::operator()...;
+    };
+
+    // RAII Wrappers
+
+    class Defer final
+    {
+    public:
+        template<typename Callback>
+        explicit Defer(Callback && callback)
+            : _callback(std::forward<Callback>(callback))
+        {}
+
+        ~Defer()
+        {
+            if (_callback) _callback();
+        }
+
+    private:
+        std::function<void()> _callback;
     };
 
     // Debugging
