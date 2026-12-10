@@ -39,6 +39,12 @@ namespace smolio::core
             hints.ai_protocol = protocol;
             hints.ai_flags = flags;
 
+            SMOLIO_INVARIANT(!node.empty(), "node (hostname or IP address) must not be empty; "
+                             "specify an explicit address (e.g. \"0.0.0.0\", \"::\", or \"127.0.0.1\")");
+
+            SMOLIO_INVARIANT(!service.empty(), "empty service name provided; port/service name "
+                             "must be set explicitly for \"{}\"", node);
+
             ::addrinfo * result = nullptr;
             int const error = ::getaddrinfo(node.c_str(), service.c_str(), &hints, &result);
             SMOLIO_INVARIANT(0 == error, "::getaddrinfo failed for "

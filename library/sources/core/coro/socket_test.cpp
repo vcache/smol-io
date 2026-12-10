@@ -225,6 +225,27 @@ namespace smolio::core::coro::test
         EXPECT_EQ(info2.begin(), info2.end());
     }
 
+    TEST(Resolve, NetDbEmptyNodeThrows)
+    {
+        EXPECT_THROW((NetDbAddrInfo("", "12347",
+                                   AF_INET, SOCK_STREAM,
+                                   IPPROTO_TCP, AI_PASSIVE)), Exception);
+    }
+
+    TEST(Resolve, NetDbEmptyServiceThrows)
+    {
+        EXPECT_THROW((NetDbAddrInfo("127.0.0.1", "",
+                                   AF_INET, SOCK_STREAM,
+                                   IPPROTO_TCP, AI_PASSIVE)), Exception);
+    }
+
+    TEST(Resolve, NetDbExplicitWildcard)
+    {
+        EXPECT_NO_THROW((NetDbAddrInfo("0.0.0.0", "12347",
+                                       AF_INET, SOCK_STREAM,
+                                       IPPROTO_TCP, AI_PASSIVE)));
+    }
+
     TEST(Resolve, ForwardIteratorConcepts)
     {
         static_assert(std::forward_iterator<NetDbAddrInfo::Iterator>);
