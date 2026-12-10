@@ -5,6 +5,7 @@
 #include <cassert>
 #include <coroutine>
 #include <exception>
+#include <optional>
 #include <semaphore>
 #include <type_traits>
 #include <utility>
@@ -76,11 +77,11 @@ namespace smolio::core::coro
         {
         public:
             impl::FinalAwaiter<Derived> final_suspend() noexcept { return {}; }
-            void return_value(Result value) noexcept { _result = std::move(value); }
-            Result & result() noexcept { return _result; }
+            void return_value(Result value) noexcept { _result.emplace(std::move(value)); }
+            Result & result() noexcept { assert(_result.has_value()); return *_result; }
 
         private:
-            Result _result = Result();
+            std::optional<Result> _result;
         };
 
         template<typename Derived>

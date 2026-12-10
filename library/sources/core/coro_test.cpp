@@ -280,4 +280,21 @@ namespace smolio::core::test
 
         EXPECT_THROW(suspendingTask().runSync(), Exception);
     }
+
+    TEST(Task, NonDefaultConstructible)
+    {
+        struct NonDefault
+        {
+            int value;
+            explicit NonDefault(int v) : value(v) {}
+            NonDefault() = delete;
+        };
+
+        auto task = []() -> coro::Task<NonDefault>
+        {
+            co_return NonDefault(123);
+        };
+
+        EXPECT_EQ(task().runSync().value, 123);
+    }
 }
