@@ -219,7 +219,7 @@ namespace smolio::core::test
         EXPECT_TRUE(allAligned);
     }
 
-    TEST(Dispatcher, EarlierTimerWakesDispatcher)
+    TEST(Dispatcher, EarlierTimer)
     {
         using namespace std::chrono_literals;
 
@@ -252,7 +252,7 @@ namespace smolio::core::test
         EXPECT_LE(duration, 500ms);
     }
 
-    TEST(Task, RunSyncStrictlySynchronous)
+    TEST(Task, ThreadPoolLess)
     {
         auto syncTask = []() -> coro::Task<int>
         {
@@ -263,7 +263,7 @@ namespace smolio::core::test
         EXPECT_EQ(res, 42);
     }
 
-    TEST(Task, RunSyncSuspensionThrows)
+    TEST(Task, ThreadPoolLessFail)
     {
         struct SuspendOnce
         {

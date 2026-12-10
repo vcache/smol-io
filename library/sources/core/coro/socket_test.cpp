@@ -136,7 +136,7 @@ namespace smolio::core::coro::test
         threadPool.shutdown();
     }
 
-    TEST(Socket, AcceptFatalErrorThrows)
+    TEST(Socket, AcceptFail)
     {
         ThreadPool threadPool(2);
         DispatcherRunner disp;

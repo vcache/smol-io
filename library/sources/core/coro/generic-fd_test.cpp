@@ -47,7 +47,7 @@ namespace smolio::core::coro::test
         EXPECT_EQ(result, (std::vector<uint8_t>{1, 2, 3, 4, 5}));
     }
 
-    TEST(GenericFd, HandleConflictRecovery)
+    TEST(GenericFd, HandleConflict)
     {
         int fds[2];
         posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
