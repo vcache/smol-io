@@ -47,8 +47,7 @@ namespace smolio::core
 
             ::addrinfo * result = nullptr;
             int const error = ::getaddrinfo(node.c_str(), service.c_str(), &hints, &result);
-            SMOLIO_INVARIANT(0 == error, "::getaddrinfo failed for "
-                             "node = \"{}\"; service = \"{}\": {}",
+            SMOLIO_INVARIANT(0 == error, "::getaddrinfo failed for node = \"{}\"; service = \"{}\": {}",
                              node, service, ::gai_strerror(error));
             _addrinfo = result;
         }

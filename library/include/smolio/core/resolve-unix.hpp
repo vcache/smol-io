@@ -112,6 +112,8 @@ namespace smolio::core
         ::sockaddr_un _addr{};
         AiData        _data{};
     };
+
+    static_assert(std::forward_iterator<UnixSocketAddrInfo::Iterator>);
 }
 
 template <>

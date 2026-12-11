@@ -94,9 +94,9 @@ namespace smolio::core
         Threads                     _threads;
 
         // queue infrastructure
-        Queue                       _queue;
-        std::mutex                  _mutex;
-        std::condition_variable_any _cv;
+        Queue                   _queue;
+        std::mutex              _mutex;
+        std::condition_variable _cv;
 
         // cross-thread interaction
         inline static thread_local ThreadPool * _currentPool = nullptr;

@@ -107,7 +107,7 @@ namespace smolio::core
         {
             // wait for and fetch event
             std::unique_lock<std::mutex> lock(_mutex);
-            _cv.wait(lock, stoken, [this]{ return !_queue.empty(); });
+            _cv.wait(lock, [&stoken, this]{ return stoken.stop_requested() || !_queue.empty(); });
 
             if (stoken.stop_requested()) break;
 
