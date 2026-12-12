@@ -195,7 +195,12 @@ namespace smolio::core::coro::test
         auto acceptTask = [&]() -> Task<Socket::Sptr>
         {
             suspendedLatch.count_down();
-            co_return co_await acceptor->accept(threadPool);
+            Socket::Sptr accepted;
+            while (!accepted)
+            {
+                accepted = co_await acceptor->accept(threadPool);
+            }
+            co_return accepted;
         };
 
         auto task = acceptTask();
