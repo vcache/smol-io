@@ -70,10 +70,11 @@ namespace smolio::core
         {
             kNone,
             kEdgeFullDuplex,
-            kOneShotInput,
-            kOneShotOutput,
+            kOneShotInput,  // TODO: this is broken, because cannot be re-armed (due to flags cache)
+            kOneShotOutput, // TODO: this is broken, because cannot be re-armed (due to flags cache)
             kLevelInput,
             kEdgeInput,
+            kEdgeOutput,
         };
 
         // NOTE: this method is thread-safe, but one thread may owerwrite
@@ -82,14 +83,24 @@ namespace smolio::core
         // NOTE: kOneShot* will not be-renstalled when called in serie.
         void setPollMode(PollMode);
 
-        void setInputHandle(std::coroutine_handle<> handle)
+        bool setInputHandle(std::coroutine_handle<> handle)
         {
-            setHandle(_inputHandle, handle);
+            return setHandle(_inputHandle, handle);
         }
 
-        void setOutputHandle(std::coroutine_handle<> handle)
+        bool setOutputHandle(std::coroutine_handle<> handle)
         {
-            setHandle(_outputHandle, handle);
+            return setHandle(_outputHandle, handle);
+        }
+
+        void clearInputHandle()
+        {
+            clearHandle(_inputHandle);
+        }
+
+        void clearOutputHandle()
+        {
+            clearHandle(_outputHandle);
         }
 
         Dispatcher & dispatcher() { return _dispatcher; }
@@ -108,29 +119,92 @@ namespace smolio::core
         void maybeResumeOutput() { maybeResume(_outputHandle); }
 
     private:
-        using AtomicCoroHandle = std::atomic<std::coroutine_handle<>>;
+        using AtomicCoroHandle = std::atomic<void *>;
+        inline static void * const kNoCoroutineSet = nullptr;
+        inline static void * const kHasMissingResume = reinterpret_cast<void *>(std::uintptr_t(1));
 
-        void setHandle(AtomicCoroHandle & current,
+        static_assert(AtomicCoroHandle::is_always_lock_free);
+
+        static void clearHandle(AtomicCoroHandle & current)
+        {
+            void * expected = kHasMissingResume;
+            current.compare_exchange_strong(expected, kNoCoroutineSet,
+                                            std::memory_order_acq_rel,
+                                            std::memory_order_acquire);
+        }
+
+        bool setHandle(AtomicCoroHandle & current,
                        std::coroutine_handle<> newHandle)
         {
-            std::coroutine_handle<> expected = nullptr;
-            if (!current.compare_exchange_strong(expected, newHandle,
-                                                 std::memory_order_acq_rel,
-                                                 std::memory_order_acquire))
+            // assuming it is impossible
+            assert(newHandle.address() != kHasMissingResume);
+            assert(newHandle.address() != kNoCoroutineSet);
+
+            void * expected = kNoCoroutineSet;
+            while (true)
             {
-                // probably, same operation (read or write) has been run
-                // for the same Pollable from a second thread, it is prohibited
-                SMOLIO_THROW("handle is already set: \"{}\"", describe());
+                if (expected == kNoCoroutineSet)
+                {
+                    if (current.compare_exchange_weak(expected, newHandle.address(),
+                                                      std::memory_order_acq_rel,
+                                                      std::memory_order_acquire))
+                    {
+                        // no coroutine was previously set (as expected), return true (allow suspend)
+                        return true;
+                    }
+                }
+                else if (expected == kHasMissingResume)
+                {
+                    if (current.compare_exchange_weak(expected, kNoCoroutineSet,
+                                                      std::memory_order_acq_rel,
+                                                      std::memory_order_acquire))
+                    {
+                        // there were resume attempts, should reject suspension
+                        return false;
+                    }
+                }
+                else
+                {
+                    // probably, same operation (read or write) has been run
+                    // for the same Pollable from a second thread, it is prohibited
+                    SMOLIO_THROW("handle is already set: \"{}\"", describe());
+                }
             }
         }
 
         void maybeResume(AtomicCoroHandle & maybeHandle)
         {
-            if (auto handle = maybeHandle.exchange(nullptr, std::memory_order_acq_rel);
-                handle)
+            void * address = maybeHandle.load(std::memory_order_acquire);
+
+            // no address set, should signal missing event
+            while(true)
             {
-                assert(!handle.done());
-                handle();
+                if (kNoCoroutineSet == address)
+                {
+                    if (maybeHandle.compare_exchange_weak(address, kHasMissingResume,
+                                                          std::memory_order_acq_rel,
+                                                          std::memory_order_acquire))
+                    {
+                        return;
+                    }
+                }
+                else if (address == kHasMissingResume)
+                {
+                    // nothing to do, already signalled
+                    return;
+                }
+                else
+                {
+                    if (maybeHandle.compare_exchange_weak(address, kNoCoroutineSet,
+                                                          std::memory_order_acq_rel,
+                                                          std::memory_order_acquire))
+                    {
+                        std::coroutine_handle<> handle = std::coroutine_handle<>::from_address(address);
+                        assert(handle && !handle.done());
+                        handle();
+                        return;
+                    }
+                }
             }
         }
 

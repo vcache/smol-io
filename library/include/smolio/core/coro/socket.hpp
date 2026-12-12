@@ -142,10 +142,13 @@ namespace smolio::core::coro
                     return EINPROGRESS != _errno;
                 }
 
-                void await_suspend(std::coroutine_handle<> handle)
+                // NOTE: since the socket is in edge-mode, some events may happen between
+                //       connect(2) and _socket.setOutputHandle(). If _socket has resume
+                //       attempts (w/o a coroutine), then should un-suspend immediately.
+
+                bool await_suspend(std::coroutine_handle<> handle)
                 {
-                    _socket.setOutputHandle(handle);
-                    _socket.setPollMode(PollMode::kOneShotOutput);
+                    return _socket.setOutputHandle(handle);
                 }
 
                 int await_resume()
@@ -159,6 +162,10 @@ namespace smolio::core::coro
                 socklen_t const    _addrlen = 0;
                 int                _errno = 0;
             };
+
+            // ensure polling mode (zero cost if didn't change)
+            clearOutputHandle();
+            setPollMode(PollMode::kEdgeOutput);
 
             return ConnectAwaitable{*this, addr, addrlen};
         }
@@ -259,8 +266,6 @@ namespace smolio::core::coro
                     continue;
                 }
 
-                socket->setPollMode(PollMode::kLevelInput);
-
                 // return
                 return socket;
             }
@@ -312,11 +317,13 @@ namespace smolio::core::coro
                     return _acceptedFd >= 0 || (EAGAIN != errno && EWOULDBLOCK != errno);
                 }
 
-                void await_suspend(std::coroutine_handle<> handle)
+                // NOTE: since the socket is in edge-mode, some events may happen between
+                //       accept(2) and _acceptor.setInputHandle(). If _acceptor has resume
+                //       attempts (w/o a coroutine), then should un-suspend immediately.
+
+                bool await_suspend(std::coroutine_handle<> handle)
                 {
-                    _acceptor.setInputHandle(handle);
-                    // NOTE: doesn't change setPollMode, because
-                    //       it is already set in bindAndListen.
+                    return _acceptor.setInputHandle(handle);
                 }
 
                 Socket::Sptr await_resume()
@@ -347,6 +354,10 @@ namespace smolio::core::coro
                 int                _errno = 0;
                 ::sockaddr_storage _acceptedAddr{};
             };
+
+            // ensure polling mode (zero cost if didn't change)
+            clearInputHandle();
+            setPollMode(PollMode::kEdgeInput);
 
             return AcceptAwaitable{*this, threadPool};
         }

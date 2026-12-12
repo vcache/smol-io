@@ -78,12 +78,9 @@ namespace smolio::core::coro
                 return true;
             }
 
-            void await_suspend(std::coroutine_handle<> handle)
+            bool await_suspend(std::coroutine_handle<> handle)
             {
-                _genericFd.setInputHandle(handle);
-                _genericFd.setPollMode(PollMode::kEdgeFullDuplex);
-                // NOTE: since since this point, `handle` can be resumed by Dispatcher, hereby
-                //       no other work (aside from function exit) should be done.
+                return _genericFd.setInputHandle(handle);
             }
 
             size_t await_resume()
@@ -156,12 +153,9 @@ namespace smolio::core::coro
                 return true;
             }
 
-            void await_suspend(std::coroutine_handle<> handle)
+            bool await_suspend(std::coroutine_handle<> handle)
             {
-                _genericFd.setOutputHandle(handle);
-                _genericFd.setPollMode(PollMode::kEdgeFullDuplex);
-                // NOTE: since since this point, `handle` can be resumed by Dispatcher, hereby
-                //       no other work (aside from function exit) should be done.
+                return _genericFd.setOutputHandle(handle);
             }
 
             size_t await_resume()
@@ -192,6 +186,8 @@ namespace smolio::core::coro
         // return 0 of channel is dead
         ReadAwaitable read(uint8_t * buffer, size_t count)
         {
+            clearInputHandle();
+            setPollMode(PollMode::kEdgeFullDuplex);
             return ReadAwaitable(*this, buffer, count);
         }
 
@@ -199,6 +195,8 @@ namespace smolio::core::coro
         // return 0 of channel is dead
         WriteAwaitable write(uint8_t const * buffer, size_t count)
         {
+            clearOutputHandle();
+            setPollMode(PollMode::kEdgeFullDuplex);
             return WriteAwaitable(*this, buffer, count);
         }
 

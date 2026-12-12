@@ -62,6 +62,10 @@ namespace smolio::core
             case PollMode::kEdgeInput:
                 _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLET);
                 break;
+
+            case PollMode::kEdgeOutput:
+                _dispatcher.update(*this, kMandatory | EPOLLOUT | EPOLLET);
+                break;
         }
     }
 
@@ -69,6 +73,8 @@ namespace smolio::core
     {
         _dispatcher.detach(*this);
         _fd = -1;
+        _inputHandle.store(kNoCoroutineSet, std::memory_order_release);
+        _outputHandle.store(kNoCoroutineSet, std::memory_order_release);
     }
 
     // OwnedPollable
