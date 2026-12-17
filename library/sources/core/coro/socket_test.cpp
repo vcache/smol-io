@@ -101,12 +101,10 @@ namespace smolio::core::coro::test
             serverLatch.count_down();
             while(true)
             {
-                if (Socket::Sptr incoming = co_await acceptor->accept();
-                    incoming)
-                {
-                    processorTasks.emplace_back(processor(incoming));
-                    processorTasks.back().runAsync(threadPool);
-                }
+                Socket::Sptr incoming = co_await acceptor->accept();
+                assert(incoming);
+                processorTasks.emplace_back(processor(incoming));
+                processorTasks.back().runAsync(threadPool);
             }
         };
 
@@ -154,7 +152,8 @@ namespace smolio::core::coro::test
 
         auto task = [&]() -> Task<void>
         {
-            // Calling accept on a socket that is not listening must throw Exception (EINVAL)
+            // Calling accept on a socket that is not
+            // listening must throw Exception (EINVAL)
             co_await notListening->accept();
         };
 
@@ -198,6 +197,7 @@ namespace smolio::core::coro::test
             Socket::Sptr accepted;
             while (!accepted)
             {
+                // TODO: it shouldn't be done in loop! Empty Sptr should mean disconnect?
                 accepted = co_await acceptor->accept(threadPool);
             }
             co_return accepted;

@@ -70,18 +70,31 @@ namespace smolio::core
         {
             kNone,
             kEdgeFullDuplex,
-            kOneShotInput,  // TODO: this is broken, because cannot be re-armed (due to flags cache)
-            kOneShotOutput, // TODO: this is broken, because cannot be re-armed (due to flags cache)
-            kLevelInput,
             kEdgeInput,
             kEdgeOutput,
+            kLevelFullDuplex,
+            kLevelInput,
+            kLevelOutput,
         };
 
         // NOTE: this method is thread-safe, but one thread may owerwrite
         //       results of another one. Both threads (reader and writer)
         //       should set the same polling mode to avoid contention/trashing.
-        // NOTE: kOneShot* will not be-renstalled when called in serie.
         void setPollMode(PollMode);
+
+        // a synonim for setPollMode(PollMode)
+        void setPollMode(bool level, bool input, bool output);
+
+        bool setEventsHandle(std::coroutine_handle<> handle,
+                             uint32_t * eventsBuffer)
+        {
+            if (setHandle(_eventsHandle, handle))
+            {
+                _eventsBuffer = eventsBuffer;
+                return true;
+            }
+            return false;
+        }
 
         bool setInputHandle(std::coroutine_handle<> handle)
         {
@@ -115,7 +128,20 @@ namespace smolio::core
 
     private:
         // called by Dispatcher
-        void maybeResumeInput() { maybeResume(_inputHandle); }
+        void maybeResumeEvents(uint32_t events)
+        {
+            assert(_eventsBuffer);
+            if (_eventsBuffer)
+            {
+                *_eventsBuffer = events;
+                _eventsBuffer = nullptr;
+            }
+            maybeResume(_eventsHandle);
+        }
+
+        bool isEventsMode() const { return _eventsHandle.load(std::memory_order_acquire); }
+
+        void maybeResumeInput() { maybeResume(_inputHandle);  }
         void maybeResumeOutput() { maybeResume(_outputHandle); }
 
     private:
@@ -212,9 +238,11 @@ namespace smolio::core
         Dispatcher &          _dispatcher;
         ThreadPool &          _threadPool;
         int                   _fd = -1;
-        AtomicCoroHandle      _inputHandle;
-        AtomicCoroHandle      _outputHandle;
+        AtomicCoroHandle      _eventsHandle{}; // TODO: must use either _events* or _input/output
+        AtomicCoroHandle      _inputHandle{};
+        AtomicCoroHandle      _outputHandle{};
         std::atomic<uint32_t> _events = 0;
+        uint32_t *            _eventsBuffer = nullptr;
 
         friend class Dispatcher;
         friend class ThreadPool;
@@ -387,7 +415,6 @@ namespace smolio::core
         {
             _dispatcher.shutdown();
             _dispatcher.waitWorking(false);
-            if (_worker.joinable()) _worker.join();
         }
 
         operator bool() const { return _dispatcher.working(); }
@@ -398,7 +425,7 @@ namespace smolio::core
         Dispatcher const * operator->() const { return &_dispatcher; }
 
     private:
-        Dispatcher  _dispatcher;
-        std::thread _worker;
+        Dispatcher   _dispatcher;
+        std::jthread _worker;
     };
 }

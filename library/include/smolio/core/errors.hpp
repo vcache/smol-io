@@ -46,7 +46,7 @@ namespace smolio::core
 }
 
 #define SMOLIO_INVARIANT(invariant, message, ...)                                   \
-    if (invariant) {                                                                \
+    if (invariant) [[likely]] {                                                     \
     } else {                                                                        \
         throw ::smolio::core::Exception(__FILE__, __LINE__, __PRETTY_FUNCTION__,    \
             "invariant failed [{}]: " message, # invariant, ##__VA_ARGS__);         \

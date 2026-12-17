@@ -121,6 +121,8 @@ namespace smolio::core
 
     Daemon::Daemon(Config const & config)
         : _name(config._name)
+        , _threadPools()
+        , _dispatcher()
     {
         SMOLIO_INFO("daemon started [{}]",
                     kIsDebug ? "DEBUG" : "RELEASE");
@@ -138,10 +140,10 @@ namespace smolio::core
         for(auto const & [name, module] : config._modules) try
         {
             std::unique_ptr<Module> instance = Plugins::instance().instantiate(
-                module._plugin, module._arguments);
+                module._plugin, threadPool(module._threadPool), *_dispatcher,
+                module._arguments);
             auto [_, inserted] = _modules.emplace(name, std::move(instance));
             SMOLIO_INVARIANT(inserted, "failed to insert (a duplicate module?): \"{}\"", name);
-            threadPool(module._threadPool); // just test it exists
         }
         catch(std::exception const & e)
         {
@@ -167,6 +169,12 @@ namespace smolio::core
 
     Daemon::~Daemon()
     {
+        for(auto & [_, threadPool] : _threadPools)
+        {
+            assert(threadPool);
+            threadPool->shutdown();
+        }
+
         for (auto const & [name, module] : _modules) try
         {
             assert(module);
@@ -177,16 +185,23 @@ namespace smolio::core
             SMOLIO_ERROR("graceful destruction of \"{}\" failed: {}", name, e.what());
         }
 
-        _modules.clear(); // explicit call to dtors
+        _modules.clear();   // explicit call to dtors, since modules
+                            // store ref to ThreadPool(s) and Dispatcher
     }
 
-    ThreadPool & Daemon::threadPool(std::string const & name) const
+    ThreadPool const & Daemon::threadPool(std::string const & name) const
     {
         auto const it = _threadPools.find(name);
         SMOLIO_INVARIANT(_threadPools.cend() != it,
                          "no such thread pool: \"{}\"", name);
         assert(it->second);
         return *it->second;
+    }
+
+    ThreadPool & Daemon::threadPool(std::string const & name)
+    {
+        ThreadPool const & result = const_cast<Daemon const &>(*this).threadPool(name);
+        return const_cast<ThreadPool &>(result);
     }
 
     bool Daemon::isReady() const
@@ -200,8 +215,17 @@ namespace smolio::core
         return true;
     }
 
-    void Daemon::run()
+    Module const & Daemon::module(std::string const & name) const
     {
-        _dispatcher.run();
+        auto it = _modules.find(name);
+        SMOLIO_INVARIANT(it != _modules.cend(), "no such module: \"{}\"", name);
+        assert(it->second);
+        return *it->second;
+    }
+
+    Module & Daemon::module(std::string const & name)
+    {
+        Module const & result = const_cast<Daemon const &>(*this).module(name);
+        return const_cast<Module &>(result);
     }
 }

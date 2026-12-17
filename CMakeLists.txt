@@ -9,6 +9,8 @@ set(SMOLIO_CXX_STD "${SMOLIO_CXX_STD}" CACHE STRING "C++ standard")
 set(SMOLIO_COMP_OPTS -Wall -Wextra -pedantic -Werror)
 set(SMOLIO_COMP_OPTS "${SMOLIO_COMP_OPTS}" CACHE STRING "C++ build options")
 
+option(SMOLIO_ENABLE_CARES "enable c-ares plugin" ON)
+
 option(SMOLIO_BUILD_TESTS "Build unit tests" ON)
 #option(SMOLIO_BUILD_EXAMPLES "Build usage examples" ON)
 
@@ -17,6 +19,16 @@ find_package(Boost CONFIG COMPONENTS headers program_options REQUIRED)
 find_package(Threads REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
+# c-ares (optional)
+if (SMOLIO_ENABLE_CARES)
+    find_package(c-ares 1.23 CONFIG QUIET)
+    if (c-ares_FOUND)
+        set(CARES_FOUND TRUE)
+        set(CARES_LIBRARIES c-ares::cares)
+    endif()
+endif()
+
+# gtests (optional)
 if (SMOLIO_BUILD_TESTS)
     message(STATUS "Configuring unit-tests...")
     find_package(GTest REQUIRED)

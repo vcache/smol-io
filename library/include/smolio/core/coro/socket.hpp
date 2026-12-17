@@ -292,9 +292,10 @@ namespace smolio::core::coro
         // Newly created Socket will be bound to a given ThreadPool.
         // It will be attached to Dispatcher.
         // Ref to threadPoll must stay alive until Task is done!
-        // Returns empty Sptr in case of broken
+        // Throws in case of error or broken socket.
+        // May return nullptr which should be re-tried.
         // Must be called with co_await.
-        auto accept(ThreadPool & threadPool)
+        auto maybeAccept(ThreadPool & threadPool)
         {
             struct AcceptAwaitable
             {
@@ -345,6 +346,7 @@ namespace smolio::core::coro
                     {
                         return {}; // non-terminal case, can be to retried
                     }
+
                     SMOLIO_THROW("::accept4 failed: {}", ::strerror(_errno));
                 }
 
@@ -364,9 +366,31 @@ namespace smolio::core::coro
 
         // Just as accept(ThreadPool &), but new Sockets will be bound
         // to the current ThreadPool.
-        auto accept()
+        auto maybeAccept()
         {
-            return accept(Dispatcher::currentThreadPool());
+            return maybeAccept(Dispatcher::currentThreadPool());
+        }
+
+        // Just like maybeAccept(ThreadPool &) but never returns nullptr.
+        Task<Socket::Sptr> accept(ThreadPool & threadPool)
+        {
+            while(true)
+            {
+                Socket::Sptr result = co_await maybeAccept(threadPool);
+                if (result) co_return result;
+            }
+            SMOLIO_THROW("not sure how it is possible");
+        }
+
+        // Just like maybeAccept() but never returns nullptr.
+        Task<Socket::Sptr> accept()
+        {
+            while(true)
+            {
+                Socket::Sptr result = co_await maybeAccept();
+                if (result) co_return result;
+            }
+            SMOLIO_THROW("not sure how it is possible");
         }
 
     private:

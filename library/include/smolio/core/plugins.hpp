@@ -1,6 +1,7 @@
 #pragma once
 
 #include <smolio/core/errors.hpp>
+#include <smolio/core/module.hpp>
 
 #include <cassert>
 #include <memory>
@@ -12,7 +13,8 @@ namespace YAML { class Node; }
 
 namespace smolio::core
 {
-    class Module;
+    class Dispatcher;
+    class ThreadPool;
 
     // Plugin
 
@@ -21,7 +23,8 @@ namespace smolio::core
     public:
         Plugin() = default;
         virtual ~Plugin() = default;
-        virtual std::unique_ptr<Module> instantiate(YAML::Node const &) const = 0;
+        virtual std::unique_ptr<Module> instantiate(ThreadPool &, Dispatcher &,
+                                                    YAML::Node const &) const = 0;
     };
 
     // Plugins
@@ -37,12 +40,14 @@ namespace smolio::core
 
     public:
         std::unique_ptr<Module> instantiate(std::string const & name,
+                                            ThreadPool & threadPool,
+                                            Dispatcher & dispatcher,
                                             YAML::Node const & args) const
         {
             auto it = _store.find(name);
             SMOLIO_INVARIANT(it != _store.cend(), "no such plugin: \"{}\"", name);
             assert(it->second);
-            return it->second->instantiate(args);
+            return it->second->instantiate(threadPool, dispatcher, args);
         }
 
         void registerPlugin(std::string const & name,
@@ -80,6 +85,12 @@ namespace smolio::core
     };
 }
 
-#define SMOLIO_REGISTER_PLUGIN(name, cls, ...)          \
-    static const ::smolio::core::PluginRegistrator<cls> \
-    kSmolioPluginRegistration_##__COUNTER__(name, ##__VA_ARGS__);
+#define SMOLIO_CONCAT_IMPL(a, b) a##b
+#define SMOLIO_CONCAT(a, b) SMOLIO_CONCAT_IMPL(a, b)
+
+// NOTE: SMOLIO_REGISTER_PLUGIN will only work if the library is built as .so-lib,
+//       or with "--whole-archive" in case of .a-lib:
+//          -Wl,--whole-archive smolio -Wl,--no-whole-archive
+#define SMOLIO_REGISTER_PLUGIN(name, cls, ...)                                  \
+    static __attribute__((used)) const ::smolio::core::PluginRegistrator<cls>   \
+    SMOLIO_CONCAT(kSmolioPluginRegistration_, __COUNTER__)(name, ##__VA_ARGS__);

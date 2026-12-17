@@ -55,6 +55,12 @@ namespace smolio::core
         }
 
     public:
+        struct Events
+        {
+            std::weak_ptr<Pollable> _pollable;
+            uint32_t                _events = 0;
+        };
+
         struct Input
         {
             std::weak_ptr<Pollable> _pollable;
@@ -67,6 +73,7 @@ namespace smolio::core
 
         void enqueue(Input &&);
         void enqueue(Output &&);
+        void enqueue(Events &&);
         void enqueue(std::weak_ptr<PeriodicInstance>,
                      PeriodicCallback);
         void enqueue(std::coroutine_handle<>);
@@ -80,8 +87,8 @@ namespace smolio::core
     private:
         using Periodic = std::pair<std::weak_ptr<PeriodicInstance>,
                                    PeriodicCallback>;
-        using Element = std::variant<Input, Output, Periodic,
-                                     std::coroutine_handle<>>;
+        using Element = std::variant<Events, Input, Output,
+                                     Periodic, std::coroutine_handle<>>;
         using Queue = std::deque<Element>;
 
         using Threads = std::vector<std::jthread>;

@@ -45,6 +45,11 @@ namespace smolio::core
         enqueueElement(std::move(output));
     }
 
+    void ThreadPool::enqueue(Events && events)
+    {
+        enqueueElement(std::move(events));
+    }
+
     void ThreadPool::enqueue(std::weak_ptr<PeriodicInstance> wptr,
                              PeriodicCallback callback)
     {
@@ -70,6 +75,13 @@ namespace smolio::core
     {
         std::visit(Overloaded
         {
+            [] (Events const & v)
+            {
+                if (auto pollable = v._pollable.lock(); pollable)
+                {
+                    pollable->maybeResumeEvents(v._events);
+                }
+            },
             [] (Input const & v)
             {
                 if (auto pollable = v._pollable.lock(); pollable)

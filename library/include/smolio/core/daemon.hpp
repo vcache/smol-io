@@ -1,6 +1,7 @@
 #pragma once
 
 #include <smolio/core/coro.hpp>
+#include <smolio/core/module.hpp>
 
 #include <memory>
 #include <string>
@@ -10,7 +11,6 @@ namespace YAML { class Node; }
 
 namespace smolio::core
 {
-    class Module;
     class ThreadPool;
 
     class Daemon
@@ -23,14 +23,31 @@ namespace smolio::core
         explicit Daemon(Config const & config);
         ~Daemon();
 
-    public:
         bool isReady() const;
-        void run();
-
-    public:
         std::string const & name() const { return _name; }
 
-        ThreadPool & threadPool(std::string const &) const;
+    public:
+        Module const & module(std::string const &) const;
+        Module & module(std::string const &);
+
+        template<typename T>
+        T const & moduleAs(std::string const & name) const
+        {
+            return module(name).as<T>();
+        }
+
+        template<typename T>
+        T & moduleAs(std::string const & name)
+        {
+            return module(name).as<T>();
+        }
+
+    public:
+        ThreadPool const & threadPool(std::string const &) const;
+        ThreadPool & threadPool(std::string const &);
+
+        Dispatcher const & dispatcher() const { return *_dispatcher; }
+        Dispatcher & dispatcher() { return *_dispatcher; }
 
     private:
         using ThreadPools = std::unordered_map<std::string,
@@ -41,7 +58,7 @@ namespace smolio::core
 
         std::string const _name;
         ThreadPools       _threadPools;
+        DispatcherRunner  _dispatcher;
         Modules           _modules;
-        Dispatcher        _dispatcher;
     };
 }

@@ -29,7 +29,7 @@ namespace smolio::core
                                std::string const & service,
                                int domain = AF_UNSPEC,  // AF_UNIX, AF_INET, AF_INET6, etc
                                int socktype = 0,        // SOCK_STREAM, SOCK_DGRAM, etc
-                               int protocol = 0,        // 0 for automaic, or IPPROTO_TCP/IPPROTO_UDP
+                               int protocol = 0,        // 0 for automatic, or IPPROTO_TCP/IPPROTO_UDP
                                int flags = 0)           // flags such as AI_PASSIVE
         {
             ::addrinfo hints{};

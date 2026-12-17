@@ -47,18 +47,6 @@ namespace smolio::core
                 _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLOUT | EPOLLET);
                 break;
 
-            case PollMode::kOneShotInput:
-                _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLONESHOT);
-                break;
-
-            case PollMode::kOneShotOutput:
-                _dispatcher.update(*this, kMandatory | EPOLLOUT | EPOLLONESHOT);
-                break;
-
-            case PollMode::kLevelInput:
-                _dispatcher.update(*this, kMandatory | EPOLLIN);
-                break;
-
             case PollMode::kEdgeInput:
                 _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLET);
                 break;
@@ -66,6 +54,60 @@ namespace smolio::core
             case PollMode::kEdgeOutput:
                 _dispatcher.update(*this, kMandatory | EPOLLOUT | EPOLLET);
                 break;
+
+            case PollMode::kLevelFullDuplex:
+                _dispatcher.update(*this, kMandatory | EPOLLIN | EPOLLOUT);
+                break;
+
+            case PollMode::kLevelInput:
+                _dispatcher.update(*this, kMandatory | EPOLLIN);
+                break;
+
+            case PollMode::kLevelOutput:
+                _dispatcher.update(*this, kMandatory | EPOLLOUT);
+                break;
+        }
+    }
+
+    void Pollable::setPollMode(bool level, bool input, bool output)
+    {
+        if (level)
+        {
+            if (input && output)
+            {
+                setPollMode(PollMode::kLevelFullDuplex);
+            }
+            else if (input)
+            {
+                setPollMode(PollMode::kLevelInput);
+            }
+            else if (output)
+            {
+                setPollMode(PollMode::kLevelOutput);
+            }
+            else
+            {
+                setPollMode(PollMode::kNone);
+            }
+        }
+        else
+        {
+            if (input && output)
+            {
+                setPollMode(PollMode::kEdgeFullDuplex);
+            }
+            else if (input)
+            {
+                setPollMode(PollMode::kEdgeInput);
+            }
+            else if (output)
+            {
+                setPollMode(PollMode::kEdgeOutput);
+            }
+            else
+            {
+                setPollMode(PollMode::kNone);
+            }
         }
     }
 
@@ -358,17 +400,25 @@ namespace smolio::core
                     // enqueue processing if Pollable is alive
                     if(pollable)
                     {
-                        bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
                         ThreadPool & threadPool = pollable->_threadPool;
-
-                        if ((event.events & EPOLLIN) || isTerminal)
+                        if (pollable->isEventsMode())
                         {
-                            threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this()});
+                            threadPool.enqueue(ThreadPool::Events{pollable->weak_from_this(),
+                                                                  event.events});
                         }
-
-                        if ((event.events & EPOLLOUT) || isTerminal)
+                        else
                         {
-                            threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this()});
+                            bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
+
+                            if ((event.events & EPOLLIN) || isTerminal)
+                            {
+                                threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this()});
+                            }
+
+                            if ((event.events & EPOLLOUT) || isTerminal)
+                            {
+                                threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this()});
+                            }
                         }
                     }
                 }
