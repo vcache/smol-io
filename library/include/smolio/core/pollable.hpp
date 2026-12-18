@@ -1,0 +1,211 @@
+#pragma once
+
+#include <smolio/core/coro-bridge.hpp>
+
+#include <atomic>
+#include <cassert>
+#include <coroutine>
+#include <memory>
+#include <variant>
+
+namespace smolio::core
+{
+    class Dispatcher;
+    class ThreadPool;
+
+    // Pollable is a multi-threaded full-dupplex object.
+    // It can be moved between threads (and between thread pools), but
+    // only a signle thread can either read or write. In other words,
+    // no more tham two thread can use a Pollable (one is for reading, and
+    // another for writing). Two (or more) readers (or writers) aren't allowed;
+    // Note that refs to Dispatcher and ThreadPool can become dangling, thereby
+    // the user is resposible to ensure lifetimes of Pollables, Dispatcher and
+    // ThreadPool.
+    class Pollable // TODO: move into pollable.hpp
+        : public std::enable_shared_from_this<Pollable>
+    {
+        Pollable(Pollable const &)= delete;
+        Pollable & operator=(Pollable const &)= delete;
+        Pollable(Pollable &&)= delete;
+        Pollable & operator=(Pollable &&)= delete;
+
+    public:
+        using Sptr = std::shared_ptr<Pollable>;
+        using Wptr = std::weak_ptr<Pollable>;
+
+        virtual ~Pollable();
+
+        // Some short human-readable description (such as filename, socket IP, http url, etc).
+        // Will be used for logs and error messages.
+        virtual std::string describe() const = 0;
+
+    protected:
+        using EventsBridge = CoroBridge<uint32_t>;
+
+        struct InputOutputBridge
+        {
+            CoroBridge<void> _input;
+            CoroBridge<void> _output;
+        };
+
+        using Bridge = std::variant<EventsBridge, InputOutputBridge>;
+
+        // Pollable doesn't own the 'fd', i.e.
+        // it won't be closed on dtor (borrowing semantics).
+        // See OwnedPollable for adopt-semantics.
+        // Derived classes should declare they ctors as private or
+        // protected to enfore usage of Dispatcher::make().
+        explicit Pollable(Dispatcher & dispatcher,
+                          ThreadPool & threadPool,
+                          int fd/*, Bridge bridge*/)
+            : _dispatcher(dispatcher)
+            , _threadPool(threadPool)
+            , _fd(fd)
+            //, _bridge(std::move(bridge))
+        {
+            assert(_fd >= 0);
+            assert(nonBlocking());
+        }
+
+    protected:
+        enum class PollMode
+        {
+            kNone,
+            kEdgeFullDuplex,
+            kEdgeInput,
+            kEdgeOutput,
+            kLevelFullDuplex,
+            kLevelInput,
+            kLevelOutput,
+        };
+
+        // NOTE: this method is thread-safe, but one thread may owerwrite
+        //       results of another one. Both threads (reader and writer)
+        //       should set the same polling mode to avoid contention/trashing.
+        void setPollMode(PollMode);
+
+        // a synonim for setPollMode(PollMode)
+        void setPollMode(bool level, bool input, bool output);
+
+        bool setEventsHandle(std::coroutine_handle<> handle,
+                             Timepoint deadline = kNever)
+        {
+            if (_eventsBridge.setHandle(handle, deadline))
+            {
+                maybeSetupTimer();
+                return true;
+            }
+            return false;
+        }
+
+        bool setInputHandle(std::coroutine_handle<> handle,
+                            Timepoint deadline = kNever)
+        {
+            if (_inputBridge.setHandle(handle, deadline))
+            {
+                maybeSetupTimer();
+                return true;
+            }
+            return false;
+        }
+
+        bool setOutputHandle(std::coroutine_handle<> handle,
+                             Timepoint deadline = kNever)
+        {
+            if (_outputBridge.setHandle(handle, deadline))
+            {
+                maybeSetupTimer();
+                return true;
+            }
+            return false;
+        }
+
+        void clearEventsHandle() { _eventsBridge.clear(); }
+        void clearInputHandle()  { _inputBridge.clear();  }
+        void clearOutputHandle() { _outputBridge.clear(); }
+
+        uint32_t events() const { return _eventsBridge.data(); }
+
+        // set after resume
+        bool eventsTimedOut() const { return _eventsBridge.timedOut(); }
+        bool inputTimedOut() const  { return _inputBridge.timedOut();  }
+        bool outputTimedOut() const { return _outputBridge.timedOut(); }
+
+        Dispatcher & dispatcher() { return _dispatcher; }
+        Dispatcher const & dispatcher() const { return _dispatcher; }
+
+        void forgetFd();
+
+    public:
+        int fd() const { return _fd; }
+
+        bool nonBlocking() const;
+
+    private:
+        // called by Dispatcher
+        bool isEventsMode() const { return _eventsBridge.hasHandle(); }
+
+        void maybeResumeEvents(uint32_t events, bool timedOut)
+        {
+            _eventsBridge.maybeResume(events, timedOut, []{});
+
+            // Not called maybeSetTimer() because, "events"-mode must
+            // not be shared with "input-output"-mode.
+            assert(_inputBridge.deadline() == kNever);
+            assert(_outputBridge.deadline() == kNever);
+        }
+
+        void maybeResumeInput(bool timedOut)
+        {
+            // call maybeSetupTimer() in case if _outputDeadline is still set
+            _inputBridge.maybeResume(timedOut, [this]{ maybeSetupTimer(); });
+        }
+
+        void maybeResumeOutput(bool timedOut)
+        {
+            // call maybeSetupTimer() in case if _inputDeadline is still set
+            _outputBridge.maybeResume(timedOut, [this]{ maybeSetupTimer(); });
+        }
+
+        bool isEventsExpired(Timepoint now) const { return _eventsBridge.expired(now); }
+        bool isInputExpired(Timepoint now) const  { return _inputBridge.expired(now);  }
+        bool isOutputExpired(Timepoint now) const { return _outputBridge.expired(now); }
+
+    private:
+        Timepoint deadline() const
+        {
+            return std::min<Timepoint>({_eventsBridge.deadline(),
+                                        _inputBridge.deadline(),
+                                        _outputBridge.deadline()});
+        }
+
+        void maybeSetupTimer();
+
+    private:
+        Dispatcher &          _dispatcher;
+        ThreadPool &          _threadPool;
+        int                   _fd = -1;
+        std::atomic<uint32_t> _events = 0;
+
+        CoroBridge<uint32_t>  _eventsBridge;
+        CoroBridge<void>      _inputBridge;
+        CoroBridge<void>      _outputBridge;
+
+        friend class Dispatcher;
+        friend class ThreadPool;
+    };
+
+    // OwnedPollable
+
+    class OwnedPollable
+        : public Pollable
+    {
+    public:
+        using Sptr = std::shared_ptr<OwnedPollable>;
+        using Wptr = std::weak_ptr<OwnedPollable>;
+
+        ~OwnedPollable() override; // will call ::close(2) for _fd
+
+        using Pollable::Pollable; // NOTE: it will be protected
+    };
+}
