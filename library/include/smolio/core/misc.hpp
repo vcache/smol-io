@@ -56,13 +56,17 @@ namespace smolio::core
 
     // Numerics
 
-    constexpr static size_t kNoIndex = std::numeric_limits<size_t>::max();
+    inline constexpr static size_t kNoIndex = std::numeric_limits<size_t>::max();
 
     // Time
 
     using Timepoint = std::chrono::steady_clock::time_point;
     using MaybeTimepoint = std::optional<Timepoint>;
     using Duration = std::chrono::steady_clock::duration;
+
+    inline constexpr static Timepoint kNoTimepoint = Timepoint::min();
+    inline constexpr static Timepoint kNever = Timepoint::max();
+    inline constexpr static Duration kInfinite = Duration::max();
 
     class RandomDuration
     {
@@ -119,9 +123,20 @@ namespace smolio::core
         Duration const _last;
     };
 
-    static inline Timepoint now()
+    inline Timepoint now()
     {
         return std::chrono::steady_clock::now();
+    }
+
+    inline Timepoint deadlineOf(Duration d)
+    {
+        return d < kInfinite ? now() + d : kNever;
+    }
+
+    inline bool isExpired(Timepoint deadline,
+                          Timepoint now)
+    {
+        return deadline <= now;
     }
 
     // Overloaded

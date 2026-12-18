@@ -59,16 +59,19 @@ namespace smolio::core
         {
             std::weak_ptr<Pollable> _pollable;
             uint32_t                _events = 0;
+            bool                    _timedOut = false;
         };
 
         struct Input
         {
             std::weak_ptr<Pollable> _pollable;
+            bool                    _timedOut = false;
         };
 
         struct Output
         {
             std::weak_ptr<Pollable> _pollable;
+            bool                    _timedOut = false;
         };
 
         void enqueue(Input &&);

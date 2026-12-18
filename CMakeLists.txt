@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(smolio)
+project(smolio VERSION 0.1)
 
 # Options
 set(SMOLIO_CXX_STD "cxx_std_23")

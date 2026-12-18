@@ -119,6 +119,19 @@ namespace smolio::core
         _outputHandle.store(kNoCoroutineSet, std::memory_order_release);
     }
 
+    // NOTE: it may set Timer twice/thrice/..., but it should be safe and
+    //       pretty rare occassion.
+    // NOTE: it may set Timer earlier than existing once, but
+    //       it also should be safe.
+    void Pollable::maybeSetupTimer()
+    {
+        if (Timepoint const deadline = this->deadline();
+            deadline < kNever)
+        {
+            _dispatcher.setTimer(deadline, weak_from_this());
+        }
+    }
+
     // OwnedPollable
 
     OwnedPollable::~OwnedPollable()
@@ -330,8 +343,8 @@ namespace smolio::core
             int const count = ::epoll_pwait2(_epollFd, events, kMaxEvents, &timeout, nullptr);
 
             // fire expired timers
+            auto const now = core::now();
             {
-                auto const now = core::now();
                 expired.clear();
                 std::unique_lock<std::mutex> lock(_timersMutex);
                 while (_timers.topExpired(now))
@@ -361,6 +374,32 @@ namespace smolio::core
                         assert(sleeper.second);
                         sleeper.second->enqueue(sleeper.first);
                     },
+                    [now](Pollable::Wptr const & wpollable)
+                    {
+                        if (auto pollable = wpollable.lock(); pollable)
+                        {
+                            ThreadPool & threadPool = pollable->_threadPool;
+                            if (pollable->isEventsMode())
+                            {
+                                if (pollable->isEventsExpired(now))
+                                {
+                                    threadPool.enqueue(ThreadPool::Events{wpollable, 0, true});
+                                }
+                            }
+                            else
+                            {
+                                if (pollable->isInputExpired(now))
+                                {
+                                    threadPool.enqueue(ThreadPool::Input{wpollable, true});
+                                }
+
+                                if (pollable->isOutputExpired(now))
+                                {
+                                    threadPool.enqueue(ThreadPool::Output{wpollable, true});
+                                }
+                            }
+                        }
+                    }
                 }, timer);
             }
 
@@ -404,7 +443,7 @@ namespace smolio::core
                         if (pollable->isEventsMode())
                         {
                             threadPool.enqueue(ThreadPool::Events{pollable->weak_from_this(),
-                                                                  event.events});
+                                                                  event.events, false});
                         }
                         else
                         {
@@ -412,12 +451,12 @@ namespace smolio::core
 
                             if ((event.events & EPOLLIN) || isTerminal)
                             {
-                                threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this()});
+                                threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this(), false});
                             }
 
                             if ((event.events & EPOLLOUT) || isTerminal)
                             {
-                                threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this()});
+                                threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this(), false});
                             }
                         }
                     }

@@ -275,4 +275,26 @@ namespace smolio::core::coro::test
         unixAi.ai_addr = reinterpret_cast<::sockaddr *>(&sun);
         EXPECT_EQ(std::format("{}", unixAi), "unix:/tmp/sock");
     }
+
+    TEST(Socket, ConnectTimeout)
+    {
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        NetDbAddrInfo const addrInfo("192.0.2.1", "12345", // TEST-NET-1
+                                     AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        auto client = [&]() -> Task<void>
+        {
+            co_await Socket::connect(*disp, addrInfo, timeout);
+        };
+
+        Timepoint begin = now();
+        EXPECT_THROW(client().runSync(threadPool), Exception);
+        EXPECT_GE(now() - begin, timeout);
+
+        threadPool.shutdown();
+    }
 }

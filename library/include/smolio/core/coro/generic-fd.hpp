@@ -22,10 +22,12 @@ namespace smolio::core::coro
         public:
             explicit ReadAwaitable(GenericFd & genericFd,
                                    uint8_t * buffer,
-                                   size_t count)
+                                   size_t count,
+                                   Timepoint deadline)
                 : _genericFd(genericFd)
                 , _buffer(buffer)
                 , _count(count)
+                , _deadline(deadline)
             {
                 SMOLIO_INVARIANT(_buffer, "no buffer provided: \"{}\"",
                                  genericFd.describe());
@@ -80,22 +82,27 @@ namespace smolio::core::coro
 
             bool await_suspend(std::coroutine_handle<> handle)
             {
-                return _genericFd.setInputHandle(handle);
+                return _genericFd.setInputHandle(handle, _deadline);
             }
 
             size_t await_resume()
             {
                 assert(_count >= _read);
-                while(_count != _read && !_eof && await_ready());
+                SMOLIO_INVARIANT(!_genericFd.inputTimedOut(), "timeout!");
+                while(_count != _read && !_eof && await_ready())
+                {
+                    SMOLIO_INVARIANT(now() < _deadline, "timeout!");
+                }
                 return _read;
             }
 
         private:
-            GenericFd &  _genericFd;
-            uint8_t *    _buffer = nullptr;
-            size_t const _count = 0;
-            size_t       _read = 0;
-            bool         _eof = false;
+            GenericFd &     _genericFd;
+            uint8_t *       _buffer = nullptr;
+            size_t const    _count = 0;
+            Timepoint const _deadline = kNever;
+            size_t          _read = 0;
+            bool            _eof = false;
         };
 
         class WriteAwaitable
@@ -103,10 +110,12 @@ namespace smolio::core::coro
         public:
             explicit WriteAwaitable(GenericFd & genericFd,
                                     uint8_t const * buffer,
-                                    size_t count)
+                                    size_t count,
+                                    Timepoint deadline)
                 : _genericFd(genericFd)
                 , _buffer(buffer)
                 , _count(count)
+                , _deadline(deadline)
             {
                 SMOLIO_INVARIANT(_buffer, "no buffer provided: \"{}\"",
                                  genericFd.describe());
@@ -155,22 +164,27 @@ namespace smolio::core::coro
 
             bool await_suspend(std::coroutine_handle<> handle)
             {
-                return _genericFd.setOutputHandle(handle);
+                return _genericFd.setOutputHandle(handle, _deadline);
             }
 
             size_t await_resume()
             {
                 assert(_count >= _written);
-                while(_count != _written && !_halt && await_ready());
+                SMOLIO_INVARIANT(!_genericFd.outputTimedOut(), "timeout!");
+                while(_count != _written && !_halt && await_ready())
+                {
+                    SMOLIO_INVARIANT(now() < _deadline, "timeout!");
+                }
                 return _written;
             }
 
         private:
-            GenericFd &     _genericFd;
-            uint8_t const * _buffer = nullptr;
-            size_t const    _count = 0;
-            size_t          _written = 0;
-            bool            _halt = false;
+            GenericFd &      _genericFd;
+            uint8_t const *  _buffer = nullptr;
+            size_t const     _count = 0;
+            Timepoint const  _deadline = kNever;
+            size_t           _written = 0;
+            bool             _halt = false;
         };
 
     public:
@@ -184,46 +198,81 @@ namespace smolio::core::coro
     public:
         // Read request number of bytes, throw in case of error,
         // return 0 of channel is dead
-        ReadAwaitable read(uint8_t * buffer, size_t count)
+        ReadAwaitable read(uint8_t * buffer, size_t count,
+                           Timepoint deadline = kNever)
         {
             clearInputHandle();
             setPollMode(PollMode::kEdgeFullDuplex);
-            return ReadAwaitable(*this, buffer, count);
+            return ReadAwaitable(*this, buffer, count, deadline);
+        }
+
+        ReadAwaitable read(uint8_t * buffer, size_t count,
+                           Duration timeout)
+        {
+            return read(buffer, count, deadlineOf(timeout));
         }
 
         // Write request number of bytes, throw in case of error,
         // return 0 of channel is dead
-        WriteAwaitable write(uint8_t const * buffer, size_t count)
+        WriteAwaitable write(uint8_t const * buffer, size_t count,
+                             Timepoint deadline = kNever)
         {
             clearOutputHandle();
             setPollMode(PollMode::kEdgeFullDuplex);
-            return WriteAwaitable(*this, buffer, count);
+            return WriteAwaitable(*this, buffer, count, deadline);
         }
 
+        WriteAwaitable write(uint8_t const * buffer, size_t count,
+                             Duration timeout)
+        {
+            return write(buffer, count, deadlineOf(timeout));
+        }
+
+    public:
         // Write all requested bytes or throw
-        Task<void> writeAll(uint8_t const * buffer, size_t count)
+        Task<void> writeAll(uint8_t const * buffer, size_t count,
+                            Timepoint deadline = kNever)
         {
             size_t written = 0;
-            while (written < count)
+            while (written < count && now() < deadline)
             {
-                size_t const res = co_await write(buffer + written, count - written);
+                size_t const res = co_await write(buffer + written,
+                                                  count - written,
+                                                  deadline);
                 SMOLIO_INVARIANT(0 != res, "failed to write {} bytes: \"{}\"",
                                  count - written, describe());
                 written += res;
             }
+            SMOLIO_INVARIANT(written == count || now() < deadline, "timeout!");
+        }
+
+        Task<void> writeAll(uint8_t const * buffer, size_t count,
+                            Duration timeout)
+        {
+            return writeAll(buffer, count, deadlineOf(timeout));
         }
 
         // Read all requested bytes or throw
-        Task<void> readAll(uint8_t * buffer, size_t count)
+        Task<void> readAll(uint8_t * buffer, size_t count,
+                           Timepoint deadline = kNever)
         {
             size_t done = 0;
-            while (done < count)
+            while (done < count && now() < deadline)
             {
-                size_t const res = co_await read(buffer + done, count - done);
+                size_t const res = co_await read(buffer + done,
+                                                 count - done,
+                                                 deadline);
                 SMOLIO_INVARIANT(0 != res, "failed to read {} bytes: \"{}\"",
                                  count - done, describe());
                 done += res;
             }
+            SMOLIO_INVARIANT(done == count || now() < deadline, "timeout!");
+        }
+
+        Task<void> readAll(uint8_t * buffer, size_t count,
+                           Duration timeout)
+        {
+            return readAll(buffer, count, deadlineOf(timeout));
         }
     };
 }

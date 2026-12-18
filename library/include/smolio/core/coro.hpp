@@ -86,35 +86,73 @@ namespace smolio::core
         void setPollMode(bool level, bool input, bool output);
 
         bool setEventsHandle(std::coroutine_handle<> handle,
-                             uint32_t * eventsBuffer)
+                             Timepoint deadline = kNever)
         {
+            _eventsBuffer = 0;
+            _eventsTimedOut = false;
+            _eventsDeadline = deadline;
             if (setHandle(_eventsHandle, handle))
             {
-                _eventsBuffer = eventsBuffer;
+                maybeSetupTimer();
                 return true;
             }
             return false;
         }
 
-        bool setInputHandle(std::coroutine_handle<> handle)
+        bool setInputHandle(std::coroutine_handle<> handle,
+                            Timepoint deadline = kNever)
         {
-            return setHandle(_inputHandle, handle);
+            _inputTimedOut = false;
+            _inputDeadline = deadline;
+            if (setHandle(_inputHandle, handle))
+            {
+                maybeSetupTimer();
+                return true;
+            }
+            return false;
         }
 
-        bool setOutputHandle(std::coroutine_handle<> handle)
+        bool setOutputHandle(std::coroutine_handle<> handle,
+                             Timepoint deadline = kNever)
         {
-            return setHandle(_outputHandle, handle);
+            _outputTimedOut = false;
+            _outputDeadline = deadline;
+            if (setHandle(_outputHandle, handle))
+            {
+                maybeSetupTimer();
+                return true;
+            }
+            return false;
+        }
+
+        void clearEventsHandle()
+        {
+            clearHandle(_eventsHandle);
+            _eventsBuffer = 0;
+            _eventsTimedOut = false;
+            _eventsDeadline = kNever;
         }
 
         void clearInputHandle()
         {
             clearHandle(_inputHandle);
+            _inputTimedOut = false;
+            _inputDeadline = kNever;
         }
 
         void clearOutputHandle()
         {
             clearHandle(_outputHandle);
+            _outputTimedOut = false;
+            _outputDeadline = kNever;
         }
+
+        uint32_t events() const { return _events; }
+
+        // set after resume
+        bool eventsTimedOut() const { return _eventsTimedOut; }
+        bool inputTimedOut() const  { return _inputTimedOut;  }
+        bool outputTimedOut() const { return _outputTimedOut; }
 
         Dispatcher & dispatcher() { return _dispatcher; }
         Dispatcher const & dispatcher() const { return _dispatcher; }
@@ -128,21 +166,62 @@ namespace smolio::core
 
     private:
         // called by Dispatcher
-        void maybeResumeEvents(uint32_t events)
+        bool isEventsMode() const { return _eventsHandle.load(std::memory_order_acquire); }
+
+        void maybeResumeEvents(uint32_t events, bool timedOut)
         {
-            assert(_eventsBuffer);
-            if (_eventsBuffer)
-            {
-                *_eventsBuffer = events;
-                _eventsBuffer = nullptr;
-            }
+            _eventsBuffer = events;
+            _eventsTimedOut = timedOut;
+            _eventsDeadline = kNever;
+
+            // Not called maybeSetTimer() because, "events"-mode must
+            // not be shared with "input-output"-mode.
+            assert(_inputDeadline == kNever);
+            assert(_outputDeadline == kNever);
+
             maybeResume(_eventsHandle);
         }
 
-        bool isEventsMode() const { return _eventsHandle.load(std::memory_order_acquire); }
+        void maybeResumeInput(bool timedOut)
+        {
+            _inputTimedOut = timedOut;
+            _inputDeadline = kNever;
+            maybeSetupTimer(); // in case if _outputDeadline is still set
 
-        void maybeResumeInput() { maybeResume(_inputHandle);  }
-        void maybeResumeOutput() { maybeResume(_outputHandle); }
+            maybeResume(_inputHandle);
+        }
+
+        void maybeResumeOutput(bool timedOut)
+        {
+            _outputTimedOut = timedOut;
+            _outputDeadline = kNever;
+            maybeSetupTimer(); // in case if _inputDeadline is still set
+
+            maybeResume(_outputHandle);
+        }
+
+        bool isEventsExpired(Timepoint now) const
+        {
+            return isExpired(_eventsDeadline, now);
+        }
+
+        bool isInputExpired(Timepoint now) const
+        {
+            return isExpired(_inputDeadline, now);
+        }
+
+        bool isOutputExpired(Timepoint now) const
+        {
+            return isExpired(_outputDeadline, now);
+        }
+
+    private:
+        Timepoint deadline() const
+        {
+            return std::min<Timepoint>({_eventsDeadline, _inputDeadline, _outputDeadline});
+        }
+
+        void maybeSetupTimer();
 
     private:
         using AtomicCoroHandle = std::atomic<void *>;
@@ -242,7 +321,16 @@ namespace smolio::core
         AtomicCoroHandle      _inputHandle{};
         AtomicCoroHandle      _outputHandle{};
         std::atomic<uint32_t> _events = 0;
-        uint32_t *            _eventsBuffer = nullptr;
+
+        uint32_t              _eventsBuffer = 0;
+
+        Timepoint             _eventsDeadline = kNever;
+        Timepoint             _inputDeadline = kNever;
+        Timepoint             _outputDeadline = kNever;
+
+        bool                  _eventsTimedOut = false;
+        bool                  _inputTimedOut = false;
+        bool                  _outputTimedOut = false;
 
         friend class Dispatcher;
         friend class ThreadPool;
@@ -384,7 +472,8 @@ namespace smolio::core
     private:
         using Pollables = std::vector<Pollable::Wptr>;
 
-        using Timer = std::variant<std::weak_ptr<PeriodicInstance>, Sleeper>;
+        using Timer = std::variant<std::weak_ptr<PeriodicInstance>,
+                                   Sleeper, Pollable::Wptr>;
 
         int                 _epollFd = -1;
         int                 _eventFd = -1;

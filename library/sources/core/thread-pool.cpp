@@ -79,21 +79,21 @@ namespace smolio::core
             {
                 if (auto pollable = v._pollable.lock(); pollable)
                 {
-                    pollable->maybeResumeEvents(v._events);
+                    pollable->maybeResumeEvents(v._events, v._timedOut);
                 }
             },
             [] (Input const & v)
             {
                 if (auto pollable = v._pollable.lock(); pollable)
                 {
-                    pollable->maybeResumeInput();
+                    pollable->maybeResumeInput(v._timedOut);
                 }
             },
             [] (Output const & v)
             {
                 if (auto pollable = v._pollable.lock(); pollable)
                 {
-                    pollable->maybeResumeOutput();
+                    pollable->maybeResumeOutput(v._timedOut);
                 }
             },
             [] (Periodic const & v)

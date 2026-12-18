@@ -121,7 +121,8 @@ namespace smolio::core::coro
         // Returns 0 in case of succees,
         // otherwise an error code (same as in errno).
         // Must be called with co_await.
-        auto connect(::sockaddr const * addr, socklen_t addrlen)
+        auto connect(::sockaddr const * addr, socklen_t addrlen,
+                     Timepoint deadline = kNever)
         {
             struct ConnectAwaitable
             {
@@ -148,11 +149,12 @@ namespace smolio::core::coro
 
                 bool await_suspend(std::coroutine_handle<> handle)
                 {
-                    return _socket.setOutputHandle(handle);
+                    return _socket.setOutputHandle(handle, _deadline);
                 }
 
                 int await_resume()
                 {
+                    SMOLIO_INVARIANT(!_socket.outputTimedOut(), "timeout!");
                     return _errno == EINPROGRESS ? _socket.getSockOpt<int>(SOL_SOCKET, SO_ERROR)
                                                  : _errno;
                 }
@@ -160,6 +162,7 @@ namespace smolio::core::coro
                 Socket           & _socket;
                 ::sockaddr const * _addr = nullptr;
                 socklen_t const    _addrlen = 0;
+                Timepoint const    _deadline = kNever;
                 int                _errno = 0;
             };
 
@@ -167,12 +170,8 @@ namespace smolio::core::coro
             clearOutputHandle();
             setPollMode(PollMode::kEdgeOutput);
 
-            return ConnectAwaitable{*this, addr, addrlen};
+            return ConnectAwaitable{*this, addr, addrlen, deadline};
         }
-
-        // TODO: implement connect timeout. Will have to track deadlines in Dispatcher,
-        //       maybe re-use Timers. Other methods are non-portable and doesn't support
-        //       exponential backoff.
 
         // Create a new socket, attach to Dispatcher and connect (in a given ThreadPool);
         // Refs to dispatcher and addrInfo must stay alive until Task is done!
@@ -180,11 +179,14 @@ namespace smolio::core::coro
         template<typename AddrInfo>
         static Task<Socket::Sptr> connect(ThreadPool & threadPool,
                                           Dispatcher & dispatcher,
-                                          AddrInfo const & addrInfo)
+                                          AddrInfo const & addrInfo,
+                                          Timepoint deadline = kNever)
         {
             Errors<AddrInfo> errors;
             for(auto const & ai : addrInfo)
             {
+                SMOLIO_INVARIANT(now() < deadline, "timeout!");
+
                 // try create socket
                 int const sockFd = ::socket(ai.ai_family, ai.ai_socktype | kFlags, ai.ai_protocol);
                 if (-1 == sockFd)
@@ -199,7 +201,7 @@ namespace smolio::core::coro
                     socket::Type{ai.ai_family, ai.ai_socktype, ai.ai_protocol});
 
                 // perform async connect
-                int const result = co_await socket->connect(ai.ai_addr, ai.ai_addrlen);
+                int const result = co_await socket->connect(ai.ai_addr, ai.ai_addrlen, deadline);
                 if (0 == result) co_return socket;
                 errors.emplace_back(result, "::connect", &ai);
             }
@@ -208,14 +210,33 @@ namespace smolio::core::coro
             SMOLIO_THROW("failed to connect: {}", errors.join());
         }
 
+        template<typename AddrInfo>
+        static Task<Socket::Sptr> connect(ThreadPool & threadPool,
+                                          Dispatcher & dispatcher,
+                                          AddrInfo const & addrInfo,
+                                          Duration timeout)
+        {
+            return connect(threadPool, dispatcher, addrInfo, deadlineOf(timeout));
+        }
+
         // Create a new socket, attach to Dispatcher and connect (in the current ThreadPool);
         // Refs to dispatcher and addrInfo must stay alive until Task is done!
         // Must be called with co_await.
         template<typename AddrInfo>
         static Task<Socket::Sptr> connect(Dispatcher & dispatcher,
-                                          AddrInfo const & addrInfo)
+                                          AddrInfo const & addrInfo,
+                                          Timepoint deadline = kNever)
         {
-            return connect(Dispatcher::currentThreadPool(), dispatcher, addrInfo);
+            return connect(Dispatcher::currentThreadPool(),
+                           dispatcher, addrInfo, deadline);
+        }
+
+        template<typename AddrInfo>
+        static Task<Socket::Sptr> connect(Dispatcher & dispatcher,
+                                          AddrInfo const & addrInfo,
+                                          Duration timeout)
+        {
+            return connect(dispatcher, addrInfo, deadlineOf(timeout));
         }
 
     public:

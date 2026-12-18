@@ -14,8 +14,6 @@ namespace smolio::plugins::cares
 {
     // Resolver::AresPollable
 
-    // TODO: implement timeouts (call with ::ares_timeout)
-    // TODO: maybe avoid creation of core::Pollable?
     class Resolver::AresPollable
         : public core::Pollable
     {
@@ -24,20 +22,34 @@ namespace smolio::plugins::cares
         {
             struct Awaitable
             {
-                AresPollable & _pollable;
-                uint32_t       _events = 0;
+                AresPollable         & _pollable;
+                ::ares_channel const & _channel;
 
                 bool await_ready() { return false; }
 
                 void await_suspend(std::coroutine_handle<> handle)
                 {
-                    _pollable.setEventsHandle(handle, &_events);
+                    ::timeval tv;
+                    core::Timepoint deadline = core::kNever;
+                    if (nullptr != ::ares_timeout(_channel, nullptr /* maxtv */, &tv))
+                    {
+                        using namespace std::chrono;
+                        auto const timeout = duration_cast<core::Duration>(
+                            seconds(tv.tv_sec) + microseconds(tv.tv_usec));
+                        deadline = core::now() + timeout;
+                    }
+                    _pollable.setEventsHandle(handle, deadline);
                 }
 
-                uint32_t await_resume() { return _events; }
+                std::pair<uint32_t, bool> await_resume()
+                {
+                    return std::make_pair(_pollable.events(),
+                                          _pollable.eventsTimedOut());
+                }
             };
 
-            return Awaitable{*this};
+            clearEventsHandle();
+            return Awaitable{*this, _resolver._channel};
         }
 
     public:
@@ -50,16 +62,18 @@ namespace smolio::plugins::cares
                     // TODO: will dtor stop it safely ??
                     while(true) // will be stopped by dtor
                     {
-                        if (uint32_t const events = co_await fetchEvents();
-                            0 != events)
+                        auto [events, timedOut] = co_await fetchEvents();
+
+                        if (timedOut)
+                        {
+                            ::ares_process_fd(_resolver._channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+                        }
+                        else if (0 != events)
                         {
                             ::ares_process_fd(_resolver._channel,
                                 (events & (EPOLLIN | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD,
                                 (events & (EPOLLOUT | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD);
                         }
-
-                        // TODO: timeout special case
-                        // ::ares_process_fd(_channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
                     }
                 }())
         {
@@ -86,6 +100,8 @@ namespace smolio::plugins::cares
     {
         SMOLIO_INVARIANT(ARES_TRUE == ::ares_threadsafety(),
                          "expecting thread-safe c-ares");
+
+        // TODO: config timeouts, attempts etc
 
         // prepare options
         ::ares_options options;
@@ -176,8 +192,6 @@ namespace smolio::plugins::cares
         {
             buffer->_addrInfo = AddrInfo(result);
         }
-
-        // TODO: what to do with 'timeouts'?
 
         assert(buffer->_handle);
         buffer->_threadPool.enqueue(buffer->_handle);

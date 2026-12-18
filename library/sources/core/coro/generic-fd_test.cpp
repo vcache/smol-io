@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cerrno>
 #include <cstring>
+#include <vector>
 
 namespace smolio::core::coro::test
 {
@@ -33,7 +34,7 @@ namespace smolio::core::coro::test
         // make task factory
         auto task = [&]() -> Task<std::vector<uint8_t>>
         {
-            std::vector<uint8_t> const   input{1, 2, 3, 4, 5};
+            std::vector<uint8_t> const input{1, 2, 3, 4, 5};
             co_await writeSide->writeAll(input.data(), input.size());
 
             std::vector<uint8_t> output{0, 0, 0, 0, 0};
@@ -112,4 +113,112 @@ namespace smolio::core::coro::test
 
         ::close(fds[1]);
     }
+
+    TEST(GenericFd, ReadTimeout)
+    {
+        // make pipes
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        // make dispatcher and thread pool
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto readSide = disp->make<GenericFd>(threadPool, fds[0]);
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        // make task factory
+        auto task = [&]() -> Task<std::vector<uint8_t>>
+        {
+            std::vector<uint8_t> output{0, 0, 0, 0, 0};
+            co_await readSide->read(output.data(), output.size(), timeout);
+            co_return output;
+        };
+
+        // build and run task
+        Timepoint begin = now();
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+        Duration timeSpent = now() - begin;
+        EXPECT_GE(timeSpent, timeout);
+    }
+
+    TEST(GenericFd, ReadAllTimeoutTrivial)
+    {
+        // make pipes
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        // make dispatcher and thread pool
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto readSide = disp->make<GenericFd>(threadPool, fds[0]);
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        // make task factory
+        auto task = [&]() -> Task<std::vector<uint8_t>>
+        {
+            std::vector<uint8_t> output{0, 0, 0, 0, 0};
+            co_await readSide->readAll(output.data(), output.size(), timeout);
+            co_return output;
+        };
+
+        // build and run task
+        Timepoint begin = now();
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+        Duration timeSpent = now() - begin;
+        EXPECT_GE(timeSpent, timeout);
+    }
+
+    TEST(GenericFd, ReadAllTimeoutSlowWriter)
+    {
+        // make pipes
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        // make dispatcher and thread pool
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto readSide = disp->make<GenericFd>(threadPool, fds[0]);
+        auto writeSide = disp->make<GenericFd>(threadPool, fds[1]);
+
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        // make task factory
+        auto reader = [&]() -> Task<std::vector<uint8_t>>
+        {
+            std::vector<uint8_t> output{0, 0, 0, 0, 0};
+            co_await readSide->readAll(output.data(), output.size(), timeout);
+            co_return output;
+        };
+
+        // make task factory
+        auto writer = [&]() -> Task<void>
+        {
+            std::vector<uint8_t> const input{1};
+            for(size_t i = 0; i < 10; i++)
+            {
+                co_await writeSide->write(input.data(), input.size());
+                co_await disp->sleepFor(timeout / 3);
+            }
+        };
+
+        auto writeTask = writer();
+        writeTask.runAsync(threadPool);
+
+        // build and run task
+        Timepoint begin = now();
+        EXPECT_THROW(reader().runSync(threadPool), Exception);
+        Duration timeSpent = now() - begin;
+        EXPECT_GE(timeSpent, timeout);
+
+        writeTask.getAsync(); // wait until finish
+    }
+
+    // TODO: should cover timeouts write() and writeAll(),
+    //       but not sure how to model EAGAIN on write(2)
 }
