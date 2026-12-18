@@ -4,7 +4,7 @@
 #   error "c-ares support is disabled or c-ares library was not found during build"
 #endif
 
-#include <smolio/core/coro/socket/formatters.hpp>
+#include <smolio/core/formatters.hpp>
 #include <smolio/plugins/c-ares/addr-info.hpp>
 
 template <>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <smolio/core/dispatcher.hpp>
-#include <smolio/core/coro/task.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/errors.hpp>
 
 #include <cassert>

@@ -1,11 +1,11 @@
 #include <smolio/core/dispatcher.hpp>
 
-#include <smolio/core/coro/task.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/errors.hpp>
 #include <smolio/core/logging.hpp>
 #include <smolio/core/thread-pool.hpp>
 
-#include <core/coro/periodic-instance.hpp>
+#include <core/periodic-instance.hpp>
 
 #include <fcntl.h>
 #include <sys/epoll.h>

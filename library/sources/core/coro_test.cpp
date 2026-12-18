@@ -1,6 +1,6 @@
 #include <smolio/core/dispatcher.hpp>
-#include <smolio/core/coro/generic-fd.hpp>
-#include <smolio/core/coro/task.hpp>
+#include <smolio/core/generic-fd.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/thread-pool.hpp>
 
 #include <thread>

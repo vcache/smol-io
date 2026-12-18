@@ -1,7 +1,7 @@
 #include <smolio/plugins/c-ares/resolver.hpp>
 
 #include <smolio/core/dispatcher.hpp>
-#include <smolio/core/coro/task.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/errors.hpp>
 
 #include <ares.h>

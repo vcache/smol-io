@@ -1,10 +1,10 @@
 #include <smolio/core/dispatcher.hpp>
-#include <smolio/core/coro/socket.hpp>
-#include <smolio/core/coro/task.hpp>
 #include <smolio/core/errors.hpp>
 #include <smolio/core/misc.hpp>
 #include <smolio/core/resolve-netdb.hpp>
 #include <smolio/core/resolve-unix.hpp>
+#include <smolio/core/socket.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/thread-pool.hpp>
 
 #include <gtest/gtest.h>

@@ -1,10 +1,10 @@
 #pragma once
 
-#include <smolio/core/coro/generic-fd.hpp>
-#include <smolio/core/coro/socket/formatters.hpp>
-#include <smolio/core/coro/task.hpp>
 #include <smolio/core/errors.hpp>
+#include <smolio/core/formatters.hpp>
+#include <smolio/core/generic-fd.hpp>
 #include <smolio/core/misc.hpp>
+#include <smolio/core/task.hpp>
 
 #include <netinet/in.h>
 #include <sys/socket.h>

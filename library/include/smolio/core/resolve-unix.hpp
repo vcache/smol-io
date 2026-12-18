@@ -1,6 +1,6 @@
 #pragma once
 
-#include <smolio/core/coro/socket/formatters.hpp>
+#include <smolio/core/formatters.hpp>
 
 #include <sys/un.h>
 

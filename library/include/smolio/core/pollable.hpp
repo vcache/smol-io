@@ -6,7 +6,6 @@
 #include <cassert>
 #include <coroutine>
 #include <memory>
-#include <variant>
 
 namespace smolio::core
 {
@@ -21,7 +20,7 @@ namespace smolio::core
     // Note that refs to Dispatcher and ThreadPool can become dangling, thereby
     // the user is resposible to ensure lifetimes of Pollables, Dispatcher and
     // ThreadPool.
-    class Pollable // TODO: move into pollable.hpp
+    class Pollable
         : public std::enable_shared_from_this<Pollable>
     {
         Pollable(Pollable const &)= delete;
@@ -40,16 +39,6 @@ namespace smolio::core
         virtual std::string describe() const = 0;
 
     protected:
-        using EventsBridge = CoroBridge<uint32_t>;
-
-        struct InputOutputBridge
-        {
-            CoroBridge<void> _input;
-            CoroBridge<void> _output;
-        };
-
-        using Bridge = std::variant<EventsBridge, InputOutputBridge>;
-
         // Pollable doesn't own the 'fd', i.e.
         // it won't be closed on dtor (borrowing semantics).
         // See OwnedPollable for adopt-semantics.
@@ -57,11 +46,10 @@ namespace smolio::core
         // protected to enfore usage of Dispatcher::make().
         explicit Pollable(Dispatcher & dispatcher,
                           ThreadPool & threadPool,
-                          int fd/*, Bridge bridge*/)
+                          int fd)
             : _dispatcher(dispatcher)
             , _threadPool(threadPool)
             , _fd(fd)
-            //, _bridge(std::move(bridge))
         {
             assert(_fd >= 0);
             assert(nonBlocking());

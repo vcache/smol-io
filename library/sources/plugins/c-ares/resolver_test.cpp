@@ -1,7 +1,7 @@
-#include <smolio/core/coro/socket.hpp>
-#include <smolio/core/coro/task.hpp>
 #include <smolio/core/daemon.hpp>
 #include <smolio/core/errors.hpp>
+#include <smolio/core/socket.hpp>
+#include <smolio/core/task.hpp>
 #include <smolio/core/thread-pool.hpp>
 #include <smolio/plugins/c-ares/addr-info.hpp>
 #include <smolio/plugins/c-ares/formatters.hpp>
