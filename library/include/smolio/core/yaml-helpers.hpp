@@ -13,6 +13,8 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace YAML
 {
@@ -91,6 +93,40 @@ namespace YAML
             for (auto it = node.begin(); it != node.end(); ++it)
             {
                 rhs.emplace(it->first.as<K>(), it->second.as<V>());
+            }
+            return true;
+        }
+    };
+
+    template <typename T>
+    struct convert<std::unordered_set<T>>
+    {
+        static bool decode(const Node & node,
+                           std::unordered_set<T>& rhs)
+        {
+            SMOLIO_INVARIANT(node.IsSequence(), "not a YAML sequence");
+            rhs.clear();
+            rhs.reserve(node.size());
+            for (auto it = node.begin(); it != node.end(); ++it)
+            {
+                rhs.emplace(it->as<T>());
+            }
+            return true;
+        }
+    };
+
+    template <typename T>
+    struct convert<std::vector<T>>
+    {
+        static bool decode(const Node & node,
+                           std::vector<T>& rhs)
+        {
+            SMOLIO_INVARIANT(node.IsSequence(), "not a YAML sequence");
+            rhs.clear();
+            rhs.reserve(node.size());
+            for (auto it = node.begin(); it != node.end(); ++it)
+            {
+                rhs.emplace_back(it->as<T>());
             }
             return true;
         }

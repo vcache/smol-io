@@ -1,13 +1,17 @@
 #include <smolio/plugins/c-ares/resolver.hpp>
 
+#include <plugins/c-ares/config.hpp>
+
 #include <smolio/core/dispatcher.hpp>
-#include <smolio/core/task.hpp>
 #include <smolio/core/errors.hpp>
+#include <smolio/core/logging.hpp>
+#include <smolio/core/task.hpp>
 
 #include <ares.h>
 #include <sys/epoll.h>
 
 #include <cassert>
+#include <chrono>
 #include <cstring>
 
 namespace smolio::plugins::cares
@@ -22,8 +26,8 @@ namespace smolio::plugins::cares
         {
             struct Awaitable
             {
-                AresPollable         & _pollable;
-                ::ares_channel const & _channel;
+                AresPollable           & _pollable;
+                ::ares_channel_t const * _channel;
 
                 bool await_ready() { return false; }
 
@@ -49,7 +53,7 @@ namespace smolio::plugins::cares
             };
 
             clearEventsHandle();
-            return Awaitable{*this, _resolver._channel};
+            return Awaitable{*this, _resolver._channel.get()};
         }
 
     public:
@@ -66,11 +70,12 @@ namespace smolio::plugins::cares
 
                         if (timedOut)
                         {
-                            ::ares_process_fd(_resolver._channel, ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+                            ::ares_process_fd(_resolver._channel.get(),
+                                              ARES_SOCKET_BAD, ARES_SOCKET_BAD);
                         }
                         else if (0 != events)
                         {
-                            ::ares_process_fd(_resolver._channel,
+                            ::ares_process_fd(_resolver._channel.get(),
                                 (events & (EPOLLIN | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD,
                                 (events & (EPOLLOUT | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD);
                         }
@@ -95,13 +100,12 @@ namespace smolio::plugins::cares
     // Resolver
 
     Resolver::Resolver(core::ThreadPool & threadPool,
-                       core::Dispatcher & dispatcher)
+                       core::Dispatcher & dispatcher,
+                       Config const & config)
         : ModuleMaker(threadPool, dispatcher)
     {
         SMOLIO_INVARIANT(ARES_TRUE == ::ares_threadsafety(),
                          "expecting thread-safe c-ares");
-
-        // TODO: config timeouts, attempts etc
 
         // prepare options
         ::ares_options options;
@@ -109,10 +113,18 @@ namespace smolio::plugins::cares
         options.sock_state_cb = sockStateCallback;
         options.sock_state_cb_data = this;
 
+        std::vector<char *> domainPtrs;
+        int const optmask = ARES_OPT_SOCK_STATE_CB |
+                            configure(config, options, domainPtrs);
+
         // build c-ares channel
-        int const status = ::ares_init_options(&_channel, &options, ARES_OPT_SOCK_STATE_CB);
+        ::ares_channel_t * channel = nullptr;
+        int const status = ::ares_init_options(&channel, &options, optmask);
         SMOLIO_INVARIANT(ARES_SUCCESS == status, "ares_init_options failed: {}",
                          ::ares_strerror(status));
+        _channel = AresChannelUptr(channel);
+
+        configureChannel(config, _channel.get());
     }
 
     Resolver::~Resolver()
@@ -121,8 +133,6 @@ namespace smolio::plugins::cares
             std::unique_lock<std::mutex> lock(_pollablesMutex);
             _pollables.clear();
         }
-
-        ::ares_destroy(_channel);
     }
 
     void Resolver::sockStateCallback(void * data, ::ares_socket_t fd,
@@ -217,11 +227,255 @@ namespace smolio::plugins::cares
                          "must be set explicitly for \"{}\"", node);
 
         assert(ARES_TRUE == ::ares_threadsafety());
-        ::ares_getaddrinfo(_channel, node.c_str(), service.c_str(), &hints,
+        ::ares_getaddrinfo(_channel.get(), node.c_str(), service.c_str(), &hints,
                            addrinfoCallback, &implBuffer);
     }
 
     void Resolver::onInit() {}
     void Resolver::onDestroy() {}
     bool Resolver::isReady() const { return true; }
+
+    int Resolver::configure(Config const & in, ::ares_options & out,
+                            std::vector<char *> & domainPtrs)
+    {
+        int optmask = 0;
+
+#       define SMOLIO_FLAG_HELPER(x) {#x, x}
+        static const std::unordered_map<std::string, int> kFlagsMapping
+        {
+            SMOLIO_FLAG_HELPER(ARES_FLAG_USEVC),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_PRIMARY),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_IGNTC),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_NORECURSE),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_STAYOPEN),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_NOSEARCH),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_NOALIASES),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_NOCHECKRESP),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_EDNS),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_NO_DFLT_SVR),
+            SMOLIO_FLAG_HELPER(ARES_FLAG_DNS0x20),
+        };
+#       undef SMOLIO_FLAG_HELPER
+
+        auto toMs = [&](std::string_view name, std::chrono::nanoseconds ns)
+        {
+            using namespace std::chrono;
+            auto const ms = duration_cast<milliseconds>(ns);
+            if (auto const truncated = ns - ms;
+                truncated != nanoseconds::zero())
+            {
+                SMOLIO_WARNING("field \"{}\" was truncated to milliseconds {}", name, ns);
+            }
+            return static_cast<int>(ms.count());
+        };
+
+        auto toSec = [&](std::string_view name, std::chrono::nanoseconds ns)
+        {
+            using namespace std::chrono;
+            auto const sec = duration_cast<seconds>(ns);
+            if (auto const truncated = ns - sec;
+                truncated != nanoseconds::zero())
+            {
+                SMOLIO_WARNING("field \"{}\" was truncated to seconds: {}", name, ns);
+            }
+            return static_cast<size_t>(sec.count());
+        };
+
+        // flags
+        if (in._flags)
+        {
+            for (std::string const & flag : *in._flags)
+            {
+                auto it = kFlagsMapping.find(flag);
+                SMOLIO_INVARIANT(it != kFlagsMapping.cend(), "bad flag: \"{}\"", flag);
+                out.flags |= it->second;
+            }
+            optmask |= ARES_OPT_FLAGS;
+        }
+
+        // timeout
+        if (in._timeout)
+        {
+            out.timeout = toMs("timeout", *in._timeout);
+            SMOLIO_INVARIANT(out.timeout > 0, "bad timeout value: {}", out.timeout);
+            optmask |= ARES_OPT_TIMEOUTMS;
+        }
+
+        // tries
+        if (in._tries)
+        {
+            out.tries = *in._tries;
+            SMOLIO_INVARIANT(out.tries > 0, "bad tries value: {}", out.tries);
+            optmask |= ARES_OPT_TRIES;
+        }
+
+        // ndots
+        if (in._ndots)
+        {
+            out.ndots = *in._ndots;
+            SMOLIO_INVARIANT(out.ndots >= 0, "bad ndots value: {}", out.ndots);
+            optmask |= ARES_OPT_NDOTS;
+        }
+
+        // udp-port
+        if (in._udpPort)
+        {
+            SMOLIO_INVARIANT(*in._udpPort > 0 && *in._udpPort <= 65535,
+                             "bad udpPort value: {}", *in._udpPort);
+            out.udp_port = static_cast<unsigned short>(*in._udpPort);
+            optmask |= ARES_OPT_UDP_PORT;
+        }
+
+        // tcp-port
+        if (in._tcpPort)
+        {
+            SMOLIO_INVARIANT(*in._tcpPort > 0 && *in._tcpPort <= 65535,
+                             "bad tcpPort value: {}", *in._tcpPort);
+            out.tcp_port = static_cast<unsigned short>(*in._tcpPort);
+            optmask |= ARES_OPT_TCP_PORT;
+        }
+
+        // domains
+        if (in._domains)
+        {
+            SMOLIO_INVARIANT(!in._domains->empty(),
+                             "domains must not be empty");
+            domainPtrs.reserve(in._domains->size());
+            for (std::string const & domain : *in._domains)
+            {
+                domainPtrs.push_back(const_cast<char *>(domain.c_str()));
+            }
+            out.domains = domainPtrs.data();
+            out.ndomains = static_cast<int>(domainPtrs.size());
+            optmask |= ARES_OPT_DOMAINS;
+        }
+
+        // lookups
+        if (in._lookups)
+        {
+            SMOLIO_INVARIANT(!in._lookups->empty(),
+                             "lookups must not be empty");
+            out.lookups = const_cast<char *>(in._lookups->c_str());
+            optmask |= ARES_OPT_LOOKUPS;
+        }
+
+        // socket-send-buffer-size
+        if (in._socketSendBufferSize)
+        {
+            out.socket_send_buffer_size = *in._socketSendBufferSize;
+            SMOLIO_INVARIANT(out.socket_send_buffer_size > 0,
+                             "bad socketSendBufferSize value: {}",
+                             out.socket_send_buffer_size);
+            optmask |= ARES_OPT_SOCK_SNDBUF;
+        }
+
+        // socket-receive-buffer-size
+        if (in._socketReceiveBufferSize)
+        {
+            out.socket_receive_buffer_size = *in._socketReceiveBufferSize;
+            SMOLIO_INVARIANT(out.socket_receive_buffer_size > 0,
+                             "bad socketReceiveBufferSize value: {}",
+                             out.socket_receive_buffer_size);
+            optmask |= ARES_OPT_SOCK_RCVBUF;
+        }
+
+        // ednspsz
+        if (in._ednspsz)
+        {
+            out.ednspsz = *in._ednspsz;
+            SMOLIO_INVARIANT(out.ednspsz > 0, "bad ednspsz value: {}", out.ednspsz);
+            optmask |= ARES_OPT_EDNSPSZ;
+        }
+
+        // resolve-conf-path
+        if (in._resolveConfPath)
+        {
+            SMOLIO_INVARIANT(!in._resolveConfPath->empty(),
+                             "resolveConfPath must not be empty");
+            out.resolvconf_path = const_cast<char *>(in._resolveConfPath->c_str());
+            optmask |= ARES_OPT_RESOLVCONF;
+        }
+
+        // hosts-path
+        if (in._hostsPath)
+        {
+            SMOLIO_INVARIANT(!in._hostsPath->empty(),
+                             "hostsPath must not be empty");
+            out.hosts_path = const_cast<char *>(in._hostsPath->c_str());
+            optmask |= ARES_OPT_HOSTS_FILE;
+        }
+
+        // udp-max-queries
+        if (in._udpMaxQueries)
+        {
+            out.udp_max_queries = *in._udpMaxQueries;
+            SMOLIO_INVARIANT(out.udp_max_queries > 0,
+                             "bad udpMaxQueries value: {}", out.udp_max_queries);
+            optmask |= ARES_OPT_UDP_MAX_QUERIES;
+        }
+
+        // max-timeout
+        if (in._maxTimeout)
+        {
+            out.maxtimeout = toMs("max-timeout", *in._maxTimeout);
+            SMOLIO_INVARIANT(out.maxtimeout > 0,
+                             "bad maxTimeout value: {}", out.maxtimeout);
+            optmask |= ARES_OPT_MAXTIMEOUTMS;
+        }
+
+
+        // qcache-max-ttl
+        if (in._qcacheMaxTtl)
+        {
+            out.qcache_max_ttl = toSec("qcache-max-ttl", *in._qcacheMaxTtl);
+            optmask |= ARES_OPT_QUERY_CACHE;
+        }
+
+        // failover-options
+        if (in._failoverOptions)
+        {
+            out.server_failover_opts.retry_chance = in._failoverOptions->_retryChance;
+            out.server_failover_opts.retry_delay = in._failoverOptions->_retryDelay;
+            optmask |= ARES_OPT_SERVER_FAILOVER;
+        }
+
+        return optmask;
+    }
+
+    void Resolver::configureChannel(Config const & in, ::ares_channel_t * channel)
+    {
+        assert(channel);
+
+        // servers
+        if (in._servers)
+        {
+            SMOLIO_INVARIANT(!in._servers->empty(), "servers must not be empty");
+            std::string serversCsv;
+            for (size_t i = 0; i < in._servers->size(); ++i)
+            {
+                if (i > 0) serversCsv += ',';
+                serversCsv += (*in._servers)[i];
+            }
+            int const status = ::ares_set_servers_ports_csv(channel, serversCsv.c_str());
+            SMOLIO_INVARIANT(ARES_SUCCESS == status,
+                             "ares_set_servers_ports_csv failed: {}",
+                             ::ares_strerror(status));
+        }
+
+        // sortlist
+        if (in._sortlist)
+        {
+            SMOLIO_INVARIANT(!in._sortlist->empty(), "sortlist must not be empty");
+            std::string sortlistStr;
+            for (size_t i = 0; i < in._sortlist->size(); ++i)
+            {
+                if (i > 0) sortlistStr += ' ';
+                sortlistStr += (*in._sortlist)[i];
+            }
+            int const status = ::ares_set_sortlist(channel, sortlistStr.c_str());
+            SMOLIO_INVARIANT(ARES_SUCCESS == status,
+                             "ares_set_sortlist failed: {}",
+                             ::ares_strerror(status));
+        }
+    }
 }

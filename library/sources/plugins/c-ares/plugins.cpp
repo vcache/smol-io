@@ -1,4 +1,5 @@
 #include <smolio/plugins/c-ares/resolver.hpp>
+#include <plugins/c-ares/config.hpp>
 
 #include <smolio/core/plugins.hpp>
 #include <smolio/core/errors.hpp>
@@ -36,9 +37,10 @@ namespace smolio::plugins::cares
 
         std::unique_ptr<core::Module> instantiate(core::ThreadPool & threadPool,
                                                   core::Dispatcher & dispatcher,
-                                                  YAML::Node const &) const override
+                                                  YAML::Node const & configNode) const override
         {
-            return std::unique_ptr<Resolver>(new Resolver(threadPool, dispatcher));
+            return std::unique_ptr<Resolver>(new Resolver(threadPool, dispatcher,
+                                                          parse(configNode)));
         }
     };
 

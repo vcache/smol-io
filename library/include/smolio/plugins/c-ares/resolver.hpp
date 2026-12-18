@@ -20,6 +20,7 @@ namespace smolio::core { class ThreadPool; }
 namespace smolio::plugins::cares
 {
     class ResolverPlugin; // private class
+    struct Config;
 
     class Resolver final
         : public core::ModuleMaker<Resolver>
@@ -81,7 +82,8 @@ namespace smolio::plugins::cares
 
     private:
         Resolver(core::ThreadPool & threadPool,
-                 core::Dispatcher & dispatcher);
+                 core::Dispatcher & dispatcher,
+                 Config const & config);
         void onInit() override;
         void onDestroy() override;
         bool isReady() const;
@@ -103,10 +105,19 @@ namespace smolio::plugins::cares
         static void sockStateCallback(void *, ::ares_socket_t, int, int);
         static void addrinfoCallback(void *, int, int, ::ares_addrinfo *);
 
-    private:
-        using AresPollables = std::vector<AresPollableSptr>;
+        static int configure(Config const &, ::ares_options &, std::vector<char *> &);
+        static void configureChannel(Config const &, ::ares_channel);
 
-        ::ares_channel     _channel{};
+    private:
+        struct AresDestroy
+        {
+            void operator()(::ares_channel_t * p) const noexcept { ::ares_destroy(p); }
+        };
+
+        using AresPollables = std::vector<AresPollableSptr>;
+        using AresChannelUptr = std::unique_ptr<::ares_channel_t, AresDestroy>;
+
+        AresChannelUptr    _channel;
         AresPollables      _pollables;
         std::mutex         _pollablesMutex;
 
