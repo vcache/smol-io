@@ -1,6 +1,6 @@
 #include <smolio/core/thread-pool.hpp>
 
-#include <smolio/core/coro.hpp>
+#include <smolio/core/dispatcher.hpp>
 #include <smolio/core/logging.hpp>
 #include <smolio/core/misc.hpp>
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <smolio/core/coro.hpp>
+#include <smolio/core/dispatcher.hpp>
 #include <smolio/core/coro/task.hpp>
 #include <smolio/core/errors.hpp>
 

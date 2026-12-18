@@ -1,5 +1,3 @@
-// TODO: rename to dispatcher.hpp
-
 #pragma once
 
 #include <smolio/core/errors.hpp>
