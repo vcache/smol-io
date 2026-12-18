@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <smolio/core/coro-bridge.hpp>
 #include <smolio/core/errors.hpp>
 #include <smolio/core/misc.hpp>
 #include <smolio/core/periodic.hpp>
@@ -30,7 +31,7 @@ namespace smolio::core
     // Note that refs to Dispatcher and ThreadPool can become dangling, thereby
     // the user is resposible to ensure lifetimes of Pollables, Dispatcher and
     // ThreadPool.
-    class Pollable
+    class Pollable // TODO: move into pollable.hpp
         : public std::enable_shared_from_this<Pollable>
     {
         Pollable(Pollable const &)= delete;
@@ -49,6 +50,16 @@ namespace smolio::core
         virtual std::string describe() const = 0;
 
     protected:
+        using EventsBridge = CoroBridge<uint32_t>;
+
+        struct InputOutputBridge
+        {
+            CoroBridge<void> _input;
+            CoroBridge<void> _output;
+        };
+
+        using Bridge = std::variant<EventsBridge, InputOutputBridge>;
+
         // Pollable doesn't own the 'fd', i.e.
         // it won't be closed on dtor (borrowing semantics).
         // See OwnedPollable for adopt-semantics.
@@ -56,10 +67,11 @@ namespace smolio::core
         // protected to enfore usage of Dispatcher::make().
         explicit Pollable(Dispatcher & dispatcher,
                           ThreadPool & threadPool,
-                          int fd)
+                          int fd/*, Bridge bridge*/)
             : _dispatcher(dispatcher)
             , _threadPool(threadPool)
             , _fd(fd)
+            //, _bridge(std::move(bridge))
         {
             assert(_fd >= 0);
             assert(nonBlocking());
@@ -88,10 +100,7 @@ namespace smolio::core
         bool setEventsHandle(std::coroutine_handle<> handle,
                              Timepoint deadline = kNever)
         {
-            _eventsBuffer = 0;
-            _eventsTimedOut = false;
-            _eventsDeadline = deadline;
-            if (setHandle(_eventsHandle, handle))
+            if (_eventsBridge.setHandle(handle, deadline))
             {
                 maybeSetupTimer();
                 return true;
@@ -102,9 +111,7 @@ namespace smolio::core
         bool setInputHandle(std::coroutine_handle<> handle,
                             Timepoint deadline = kNever)
         {
-            _inputTimedOut = false;
-            _inputDeadline = deadline;
-            if (setHandle(_inputHandle, handle))
+            if (_inputBridge.setHandle(handle, deadline))
             {
                 maybeSetupTimer();
                 return true;
@@ -115,9 +122,7 @@ namespace smolio::core
         bool setOutputHandle(std::coroutine_handle<> handle,
                              Timepoint deadline = kNever)
         {
-            _outputTimedOut = false;
-            _outputDeadline = deadline;
-            if (setHandle(_outputHandle, handle))
+            if (_outputBridge.setHandle(handle, deadline))
             {
                 maybeSetupTimer();
                 return true;
@@ -125,34 +130,16 @@ namespace smolio::core
             return false;
         }
 
-        void clearEventsHandle()
-        {
-            clearHandle(_eventsHandle);
-            _eventsBuffer = 0;
-            _eventsTimedOut = false;
-            _eventsDeadline = kNever;
-        }
+        void clearEventsHandle() { _eventsBridge.clear(); }
+        void clearInputHandle()  { _inputBridge.clear();  }
+        void clearOutputHandle() { _outputBridge.clear(); }
 
-        void clearInputHandle()
-        {
-            clearHandle(_inputHandle);
-            _inputTimedOut = false;
-            _inputDeadline = kNever;
-        }
-
-        void clearOutputHandle()
-        {
-            clearHandle(_outputHandle);
-            _outputTimedOut = false;
-            _outputDeadline = kNever;
-        }
-
-        uint32_t events() const { return _events; }
+        uint32_t events() const { return _eventsBridge.data(); }
 
         // set after resume
-        bool eventsTimedOut() const { return _eventsTimedOut; }
-        bool inputTimedOut() const  { return _inputTimedOut;  }
-        bool outputTimedOut() const { return _outputTimedOut; }
+        bool eventsTimedOut() const { return _eventsBridge.timedOut(); }
+        bool inputTimedOut() const  { return _inputBridge.timedOut();  }
+        bool outputTimedOut() const { return _outputBridge.timedOut(); }
 
         Dispatcher & dispatcher() { return _dispatcher; }
         Dispatcher const & dispatcher() const { return _dispatcher; }
@@ -166,171 +153,53 @@ namespace smolio::core
 
     private:
         // called by Dispatcher
-        bool isEventsMode() const { return _eventsHandle.load(std::memory_order_acquire); }
+        bool isEventsMode() const { return _eventsBridge.hasHandle(); }
 
         void maybeResumeEvents(uint32_t events, bool timedOut)
         {
-            _eventsBuffer = events;
-            _eventsTimedOut = timedOut;
-            _eventsDeadline = kNever;
+            _eventsBridge.maybeResume(events, timedOut, []{});
 
             // Not called maybeSetTimer() because, "events"-mode must
             // not be shared with "input-output"-mode.
-            assert(_inputDeadline == kNever);
-            assert(_outputDeadline == kNever);
-
-            maybeResume(_eventsHandle);
+            assert(_inputBridge.deadline() == kNever);
+            assert(_outputBridge.deadline() == kNever);
         }
 
         void maybeResumeInput(bool timedOut)
         {
-            _inputTimedOut = timedOut;
-            _inputDeadline = kNever;
-            maybeSetupTimer(); // in case if _outputDeadline is still set
-
-            maybeResume(_inputHandle);
+            // call maybeSetupTimer() in case if _outputDeadline is still set
+            _inputBridge.maybeResume(timedOut, [this]{ maybeSetupTimer(); });
         }
 
         void maybeResumeOutput(bool timedOut)
         {
-            _outputTimedOut = timedOut;
-            _outputDeadline = kNever;
-            maybeSetupTimer(); // in case if _inputDeadline is still set
-
-            maybeResume(_outputHandle);
+            // call maybeSetupTimer() in case if _inputDeadline is still set
+            _outputBridge.maybeResume(timedOut, [this]{ maybeSetupTimer(); });
         }
 
-        bool isEventsExpired(Timepoint now) const
-        {
-            return isExpired(_eventsDeadline, now);
-        }
-
-        bool isInputExpired(Timepoint now) const
-        {
-            return isExpired(_inputDeadline, now);
-        }
-
-        bool isOutputExpired(Timepoint now) const
-        {
-            return isExpired(_outputDeadline, now);
-        }
+        bool isEventsExpired(Timepoint now) const { return _eventsBridge.expired(now); }
+        bool isInputExpired(Timepoint now) const  { return _inputBridge.expired(now);  }
+        bool isOutputExpired(Timepoint now) const { return _outputBridge.expired(now); }
 
     private:
         Timepoint deadline() const
         {
-            return std::min<Timepoint>({_eventsDeadline, _inputDeadline, _outputDeadline});
+            return std::min<Timepoint>({_eventsBridge.deadline(),
+                                        _inputBridge.deadline(),
+                                        _outputBridge.deadline()});
         }
 
         void maybeSetupTimer();
 
     private:
-        using AtomicCoroHandle = std::atomic<void *>;
-        inline static void * const kNoCoroutineSet = nullptr;
-        inline static void * const kHasMissingResume = reinterpret_cast<void *>(std::uintptr_t(1));
-
-        static_assert(AtomicCoroHandle::is_always_lock_free);
-
-        static void clearHandle(AtomicCoroHandle & current)
-        {
-            void * expected = kHasMissingResume;
-            current.compare_exchange_strong(expected, kNoCoroutineSet,
-                                            std::memory_order_acq_rel,
-                                            std::memory_order_acquire);
-        }
-
-        bool setHandle(AtomicCoroHandle & current,
-                       std::coroutine_handle<> newHandle)
-        {
-            // assuming it is impossible
-            assert(newHandle.address() != kHasMissingResume);
-            assert(newHandle.address() != kNoCoroutineSet);
-
-            void * expected = kNoCoroutineSet;
-            while (true)
-            {
-                if (expected == kNoCoroutineSet)
-                {
-                    if (current.compare_exchange_weak(expected, newHandle.address(),
-                                                      std::memory_order_acq_rel,
-                                                      std::memory_order_acquire))
-                    {
-                        // no coroutine was previously set (as expected), return true (allow suspend)
-                        return true;
-                    }
-                }
-                else if (expected == kHasMissingResume)
-                {
-                    if (current.compare_exchange_weak(expected, kNoCoroutineSet,
-                                                      std::memory_order_acq_rel,
-                                                      std::memory_order_acquire))
-                    {
-                        // there were resume attempts, should reject suspension
-                        return false;
-                    }
-                }
-                else
-                {
-                    // probably, same operation (read or write) has been run
-                    // for the same Pollable from a second thread, it is prohibited
-                    SMOLIO_THROW("handle is already set: \"{}\"", describe());
-                }
-            }
-        }
-
-        void maybeResume(AtomicCoroHandle & maybeHandle)
-        {
-            void * address = maybeHandle.load(std::memory_order_acquire);
-
-            // no address set, should signal missing event
-            while(true)
-            {
-                if (kNoCoroutineSet == address)
-                {
-                    if (maybeHandle.compare_exchange_weak(address, kHasMissingResume,
-                                                          std::memory_order_acq_rel,
-                                                          std::memory_order_acquire))
-                    {
-                        return;
-                    }
-                }
-                else if (address == kHasMissingResume)
-                {
-                    // nothing to do, already signalled
-                    return;
-                }
-                else
-                {
-                    if (maybeHandle.compare_exchange_weak(address, kNoCoroutineSet,
-                                                          std::memory_order_acq_rel,
-                                                          std::memory_order_acquire))
-                    {
-                        std::coroutine_handle<> handle = std::coroutine_handle<>::from_address(address);
-                        assert(handle && !handle.done());
-                        handle();
-                        return;
-                    }
-                }
-            }
-        }
-
-    private:
         Dispatcher &          _dispatcher;
         ThreadPool &          _threadPool;
         int                   _fd = -1;
-        AtomicCoroHandle      _eventsHandle{}; // TODO: must use either _events* or _input/output
-        AtomicCoroHandle      _inputHandle{};
-        AtomicCoroHandle      _outputHandle{};
         std::atomic<uint32_t> _events = 0;
 
-        uint32_t              _eventsBuffer = 0;
-
-        Timepoint             _eventsDeadline = kNever;
-        Timepoint             _inputDeadline = kNever;
-        Timepoint             _outputDeadline = kNever;
-
-        bool                  _eventsTimedOut = false;
-        bool                  _inputTimedOut = false;
-        bool                  _outputTimedOut = false;
+        CoroBridge<uint32_t>  _eventsBridge;
+        CoroBridge<void>      _inputBridge;
+        CoroBridge<void>      _outputBridge;
 
         friend class Dispatcher;
         friend class ThreadPool;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <smolio/core/coro-bridge.hpp>
 #include <smolio/core/errors.hpp>
 #include <smolio/core/periodic.hpp>
 
@@ -19,7 +20,7 @@ namespace smolio::core
 {
     class Pollable;
 
-    class ThreadPool final
+    class ThreadPool final // TODO make it private
     {
         ThreadPool(ThreadPool const &) = delete;
         ThreadPool & operator=(ThreadPool const &) = delete;
@@ -104,9 +105,9 @@ namespace smolio::core
         Threads                     _threads;
 
         // queue infrastructure
-        Queue                   _queue;
-        std::mutex              _mutex;
-        std::condition_variable _cv;
+        Queue                       _queue;
+        std::mutex                  _mutex;
+        std::condition_variable     _cv;
 
         // cross-thread interaction
         inline static thread_local ThreadPool * _currentPool = nullptr;

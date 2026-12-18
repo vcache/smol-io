@@ -115,8 +115,9 @@ namespace smolio::core
     {
         _dispatcher.detach(*this);
         _fd = -1;
-        _inputHandle.store(kNoCoroutineSet, std::memory_order_release);
-        _outputHandle.store(kNoCoroutineSet, std::memory_order_release);
+        _eventsBridge.clear(true);
+        _inputBridge.clear(true);
+        _outputBridge.clear(true);
     }
 
     // NOTE: it may set Timer twice/thrice/..., but it should be safe and
@@ -341,8 +342,10 @@ namespace smolio::core
 
             // run epoll wait
             int const count = ::epoll_pwait2(_epollFd, events, kMaxEvents, &timeout, nullptr);
+            SMOLIO_INVARIANT(count >= 0 || EINTR == errno, "epoll_pwait2 failed ({}): {}",
+                             _epollFd, ::strerror(errno)); // EINTR is a signal or timeout
 
-            // fire expired timers
+            // collect expired timers
             auto const now = core::now();
             {
                 expired.clear();
@@ -351,6 +354,7 @@ namespace smolio::core
                     expired.push_back(_timers.popTop());
             }
 
+            // fire expired timers
             for (auto const & timer : expired)
             {
                 std::visit(Overloaded
@@ -404,60 +408,49 @@ namespace smolio::core
             }
 
             // process handled descriptors
-            if(-1 == count)
+            for(int i = 0; i < count; ++i)
             {
-                if (EINTR != errno) // EINTR is a signal or timeout, just skip it
+                ::epoll_event const & event = events[i];
+
+                // special case for _eventFd
+                if (event.data.fd == _eventFd)
                 {
-                    SMOLIO_THROW("epoll_wait failed ({}): {}",
-                                 _epollFd, ::strerror(errno));
+                    drainEventFd();
+                    continue;
                 }
-            }
-            else
-            {
-                for(int i = 0; i < count; ++i)
+
+                // try fetch Pollable
+                Pollable::Sptr pollable = [this, &event]
                 {
-                    ::epoll_event const & event = events[i];
-
-                    // special case for _eventFd
-                    if (event.data.fd == _eventFd)
+                    std::unique_lock<std::mutex> lock(_pollablesMutex);
+                    if (static_cast<size_t>(event.data.fd) < _pollables.size())
                     {
-                        drainEventFd();
-                        continue;
+                        return _pollables[event.data.fd].lock();
                     }
+                    return Pollable::Sptr{};
+                }();
 
-                    // try fetch Pollable
-                    Pollable::Sptr pollable = [this, &event]
+                // enqueue processing if Pollable is alive
+                if(pollable)
+                {
+                    ThreadPool & threadPool = pollable->_threadPool;
+                    if (pollable->isEventsMode())
                     {
-                        std::unique_lock<std::mutex> lock(_pollablesMutex);
-                        if (static_cast<size_t>(event.data.fd) < _pollables.size())
-                        {
-                            return _pollables[event.data.fd].lock();
-                        }
-                        return Pollable::Sptr{};
-                    }();
-
-                    // enqueue processing if Pollable is alive
-                    if(pollable)
+                        threadPool.enqueue(ThreadPool::Events{pollable->weak_from_this(),
+                                                              event.events, false});
+                    }
+                    else
                     {
-                        ThreadPool & threadPool = pollable->_threadPool;
-                        if (pollable->isEventsMode())
+                        bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
+
+                        if ((event.events & EPOLLIN) || isTerminal)
                         {
-                            threadPool.enqueue(ThreadPool::Events{pollable->weak_from_this(),
-                                                                  event.events, false});
+                            threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this(), false});
                         }
-                        else
+
+                        if ((event.events & EPOLLOUT) || isTerminal)
                         {
-                            bool const isTerminal = event.events & (EPOLLERR | EPOLLHUP);
-
-                            if ((event.events & EPOLLIN) || isTerminal)
-                            {
-                                threadPool.enqueue(ThreadPool::Input{pollable->weak_from_this(), false});
-                            }
-
-                            if ((event.events & EPOLLOUT) || isTerminal)
-                            {
-                                threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this(), false});
-                            }
+                            threadPool.enqueue(ThreadPool::Output{pollable->weak_from_this(), false});
                         }
                     }
                 }
