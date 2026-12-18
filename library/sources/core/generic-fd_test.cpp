@@ -219,6 +219,80 @@ namespace smolio::core::coro::test
         writeTask.getAsync(); // wait until finish
     }
 
-    // TODO: should cover timeouts write() and writeAll(),
-    //       but not sure how to model EAGAIN on write(2)
+    namespace
+    {
+        void fillPipe(int writeFd)
+        {
+            uint8_t const chunk[4096] = {0};
+            while (true)
+            {
+                if (ssize_t const res = ::write(writeFd, chunk, sizeof(chunk));
+                    res < 0)
+                {
+                    if (EAGAIN == errno || EWOULDBLOCK == errno)
+                        break;
+                    SMOLIO_THROW("unexpected error while filling pipe: {}",
+                                 ::strerror(errno));
+                }
+            }
+        }
+    }
+
+    TEST(GenericFd, WriteTimeout)
+    {
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        // Fill the pipe buffer until full so write() encounters EAGAIN
+        fillPipe(fds[1]);
+
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto writeSide = disp->make<GenericFd>(threadPool, fds[1]);
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        auto task = [&]() -> Task<void>
+        {
+            uint8_t const data[1] = {1};
+            co_await writeSide->write(data, sizeof(data), timeout);
+        };
+
+        Timepoint begin = now();
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+        Duration timeSpent = now() - begin;
+        EXPECT_GE(timeSpent, timeout);
+
+        ::close(fds[0]);
+    }
+
+    TEST(GenericFd, WriteAllTimeout)
+    {
+        int fds[2];
+        posix<::pipe2, ExpectZero>(fds, O_CLOEXEC | O_NONBLOCK);
+
+        // Fill the pipe buffer until full so writeAll() encounters EAGAIN
+        fillPipe(fds[1]);
+
+        ThreadPool threadPool(2);
+        DispatcherRunner disp;
+        ASSERT_TRUE(disp);
+
+        auto writeSide = disp->make<GenericFd>(threadPool, fds[1]);
+        Duration const timeout = std::chrono::milliseconds(100);
+
+        auto task = [&]() -> Task<void>
+        {
+            uint8_t const data[1] = {1};
+            co_await writeSide->writeAll(data, sizeof(data), timeout);
+        };
+
+        Timepoint begin = now();
+        EXPECT_THROW(task().runSync(threadPool), Exception);
+        Duration timeSpent = now() - begin;
+        EXPECT_GE(timeSpent, timeout);
+
+        ::close(fds[0]);
+    }
 }
