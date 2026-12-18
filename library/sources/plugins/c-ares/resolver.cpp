@@ -118,11 +118,9 @@ namespace smolio::plugins::cares
                             configure(config, options, domainPtrs);
 
         // build c-ares channel
-        ::ares_channel_t * channel = nullptr;
-        int const status = ::ares_init_options(&channel, &options, optmask);
+        int const status = ::ares_init_options(std::out_ptr(_channel), &options, optmask);
         SMOLIO_INVARIANT(ARES_SUCCESS == status, "ares_init_options failed: {}",
                          ::ares_strerror(status));
-        _channel = AresChannelUptr(channel);
 
         configureChannel(config, _channel.get());
     }
