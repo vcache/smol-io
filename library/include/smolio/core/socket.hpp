@@ -149,14 +149,28 @@ namespace smolio::core::coro
 
                 bool await_suspend(std::coroutine_handle<> handle)
                 {
+                    _socket.clearOutputHandle();
+                    _socket.setPollMode(PollMode::kEdgeOutput);
                     return _socket.setOutputHandle(handle, _deadline);
                 }
 
                 int await_resume()
                 {
                     SMOLIO_INVARIANT(!_socket.outputTimedOut(), "timeout!");
-                    return _errno == EINPROGRESS ? _socket.getSockOpt<int>(SOL_SOCKET, SO_ERROR)
-                                                 : _errno;
+                    if (EINPROGRESS == _errno)
+                    {
+                        int const err = _socket.getSockOpt<int>(SOL_SOCKET, SO_ERROR);
+                        if (0 != err) return err;
+
+                        ::sockaddr_storage ss{};
+                        ::socklen_t len = sizeof(ss);
+                        if (0 != ::getpeername(_socket.fd(), reinterpret_cast<::sockaddr *>(&ss), &len))
+                        {
+                            return errno != 0 ? errno : ENOTCONN;
+                        }
+                        return 0;
+                    }
+                    return _errno;
                 }
 
                 Socket           & _socket;
@@ -165,10 +179,6 @@ namespace smolio::core::coro
                 Timepoint const    _deadline = kNever;
                 int                _errno = 0;
             };
-
-            // ensure polling mode (zero cost if didn't change)
-            clearOutputHandle();
-            setPollMode(PollMode::kEdgeOutput);
 
             return ConnectAwaitable{*this, addr, addrlen, deadline};
         }
