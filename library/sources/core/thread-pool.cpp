@@ -31,7 +31,10 @@ namespace smolio::core
         {
             worker.request_stop();
         }
-        _cv.notify_all();
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            _cv.notify_all();
+        }
         _threads.clear(); // explicit join()
     }
 
