@@ -157,13 +157,7 @@ namespace smolio::plugins::cares
         configureChannel(config, _channel.get());
     }
 
-    Resolver::~Resolver()
-    {
-        {
-            std::unique_lock<std::mutex> lock(_pollablesMutex);
-            _pollables.clear();
-        }
-    }
+    Resolver::~Resolver() {}
 
     void Resolver::sockStateCallback(void * data, ::ares_socket_t fd,
                                      int readable, int writable)
@@ -276,7 +270,31 @@ namespace smolio::plugins::cares
     }
 
     void Resolver::onInit() {}
-    void Resolver::onDestroy() {}
+
+    void Resolver::onDestroy()
+    {
+        std::vector<AresPollableSptr> pollables;
+        {
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
+            pollables.swap(_pollables);
+        }
+
+        for (auto & pollable : pollables)
+        {
+            if (pollable)
+            {
+                pollable->stop();
+            }
+        }
+
+#       ifndef NDEBUG
+        {
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
+            assert(_pollables.empty());
+        }
+#       endif
+    }
+
     bool Resolver::isReady() const { return true; }
 
     int Resolver::configure(Config const & in, ::ares_options & out,

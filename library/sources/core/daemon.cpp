@@ -186,7 +186,7 @@ namespace smolio::core
         }
 
         _modules.clear();   // explicit call to dtors, since modules
-                            // store ref to ThreadPool(s) and Dispatcher
+                            // store refs to ThreadPool(s) and Dispatcher
     }
 
     ThreadPool const & Daemon::threadPool(std::string const & name) const

@@ -150,10 +150,12 @@ namespace smolio::core
     {
         SMOLIO_INVARIANT(p.fd() >= 0, "bad fd: {} ({})", p.fd(), p.describe());
         size_t const index = static_cast<size_t>(p.fd());
+        auto const weak = p.weak_from_this();
 
         std::unique_lock<std::mutex> lock(_pollablesMutex);
         return index < _pollables.size() &&
-               _pollables[index].lock() == p.shared_from_this();
+               !_pollables[index].owner_before(weak) &&
+               !weak.owner_before(_pollables[index]);
     }
 
     void Dispatcher::setSleeper(Timepoint tp, Sleeper && sleeper)
