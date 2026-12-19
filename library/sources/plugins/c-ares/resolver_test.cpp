@@ -162,4 +162,53 @@ namespace smolio::plugins::cares::test
     {
         static_assert(std::forward_iterator<AddrInfo::Iterator>);
     }
+
+    TEST(CAresResolver, ResolutionFailure)
+    {
+        core::Daemon daemon(YAML::Load(kConfig));
+        ASSERT_TRUE(daemon.isReady());
+
+        Resolver & resolver = daemon.moduleAs<Resolver>("async-resolver");
+        core::ThreadPool & threadPool = daemon.threadPool("default");
+
+        auto task = [&]() -> core::coro::Task<void>
+        {
+            // non-existent domain should fail gracefully and throw Exception
+            co_await resolver.resolve("nonexistent.invalid.domain.test", "80");
+        };
+
+        EXPECT_THROW(task().runSync(threadPool), core::Exception);
+    }
+
+    TEST(CAresResolver, ConcurrentResolutions)
+    {
+        core::Daemon daemon(YAML::Load(kConfig));
+        ASSERT_TRUE(daemon.isReady());
+
+        Resolver & resolver = daemon.moduleAs<Resolver>("async-resolver");
+        core::ThreadPool & threadPool = daemon.threadPool("default");
+
+        auto resolveOne = [&](std::string ip) -> core::coro::Task<AddrInfo>
+        {
+            co_return co_await resolver.resolve(ip, "8080", AF_INET, SOCK_STREAM);
+        };
+
+        std::vector<core::coro::Task<AddrInfo>> tasks;
+        for (int i = 1; i <= 10; ++i)
+        {
+            tasks.emplace_back(resolveOne(std::format("127.0.0.{}", i)));
+        }
+
+        for (auto & t : tasks)
+        {
+            t.runAsync(threadPool);
+        }
+
+        for (size_t i = 0; i < tasks.size(); ++i)
+        {
+            AddrInfo res = tasks[i].getAsync();
+            EXPECT_NE(res.begin(), res.end());
+            EXPECT_EQ(std::format("{}", *res.begin()), std::format("127.0.0.{}:8080", i + 1));
+        }
+    }
 }

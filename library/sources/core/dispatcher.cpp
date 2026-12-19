@@ -106,12 +106,12 @@ namespace smolio::core
 
     void Dispatcher::detach(Pollable const & pollable) noexcept
     {
-        int const fd = pollable.fd();
-        if (fd >= 0 && _epollFd >= 0)
+        if (int const fd = pollable.fd();
+            fd >= 0 && _epollFd >= 0)
         {
             if (0 != ::epoll_ctl(_epollFd, EPOLL_CTL_DEL, fd, nullptr))
             {
-                SMOLIO_ERROR("::epoll_ctl failed: {}", ::strerror(errno));
+                SMOLIO_ERROR("::epoll_ctl failed for fd {}: {}", fd, ::strerror(errno));
             }
 
             std::unique_lock<std::mutex> lock(_pollablesMutex);

@@ -100,7 +100,7 @@ namespace smolio::plugins::cares
         void ensurePollables(int fd); // thread-unsafe !
         AresPollableSptr fetchPollable(int fd);
         void setPollable(int fd, AresPollableSptr const &);
-        void erasePollable(int fd);
+        AresPollableSptr erasePollable(int fd);
 
         static void sockStateCallback(void *, ::ares_socket_t, int, int);
         static void addrinfoCallback(void *, int, int, ::ares_addrinfo *);

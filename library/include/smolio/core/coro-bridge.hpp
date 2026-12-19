@@ -1,11 +1,13 @@
 #pragma once
 
 #include <smolio/core/errors.hpp>
+#include <smolio/core/maybe-mutex.hpp>
 #include <smolio/core/misc.hpp>
 
 #include <atomic>
 #include <cassert>
 #include <coroutine>
+#include <mutex>
 #include <type_traits>
 
 namespace smolio::core
@@ -47,23 +49,38 @@ namespace smolio::core
             _deadline = kNever;
         }
 
+        // NOTE: maybeResume must be thread-safe because for level-triggered
+        //       Pollables, ThreadPool will spam this function concurently.
+        //       A mutex that waits will cause whole ThreadPool to stall, so
+        //       it syncronzed with atomic flag (MaybeMutex).
+
         template<typename T, typename Function> requires (!kVoid)
         void maybeResume(T && data, bool timedOut, Function callback)
         {
+             std::unique_lock lock(_mutex, std::try_to_lock);
+             if (!lock.owns_lock())
+                return;
+
             _data = std::forward<T>(data);
             _timedOut = timedOut;
             _deadline = kNever;
             callback();
-            maybeResume();
+
+            maybeResume(lock);
         }
 
         template<typename Function> requires (kVoid)
         void maybeResume(bool timedOut, Function callback)
         {
+            std::unique_lock lock(_mutex, std::try_to_lock);
+            if (!lock.owns_lock())
+                return;
+
             _timedOut = timedOut;
             _deadline = kNever;
             callback();
-            maybeResume();
+
+            maybeResume(lock);
         }
 
         auto const & data() const { return _data; }
@@ -111,7 +128,7 @@ namespace smolio::core
             }
         }
 
-        void maybeResume()
+        void maybeResume(std::unique_lock<MaybeMutex> & lock)
         {
             void * address = _handlePtr.load(std::memory_order_acquire);
 
@@ -140,6 +157,8 @@ namespace smolio::core
                     {
                         std::coroutine_handle<> handle = std::coroutine_handle<>::from_address(address);
                         assert(handle && !handle.done());
+                        lock.unlock();  // NOTE: must unlock it before coro resume, otherwise
+                                        //       it will be locked until next co_await/co_return
                         handle();
                         return;
                     }
@@ -153,12 +172,13 @@ namespace smolio::core
         inline static void * const kHasMissingResume = reinterpret_cast<void *>(std::uintptr_t(1));
         static_assert(HandlePtr::is_always_lock_free);
 
-        HandlePtr _handlePtr = nullptr;
-        Timepoint _deadline = kNever;
+        HandlePtr  _handlePtr = nullptr;
+        Timepoint  _deadline = kNever;
 
         [[no_unique_address]]
-        DataStore _data{};
+        DataStore  _data{};
 
-        bool      _timedOut = false;
+        MaybeMutex _mutex;
+        bool       _timedOut = false;
     };
 }

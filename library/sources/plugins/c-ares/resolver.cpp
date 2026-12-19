@@ -18,6 +18,9 @@ namespace smolio::plugins::cares
 {
     // Resolver::AresPollable
 
+    // TODO: Resolver can be re-designed to work in edge-trigger mode,
+    //       see ::ares_set_socket_functions()
+
     class Resolver::AresPollable
         : public core::Pollable
     {
@@ -31,7 +34,7 @@ namespace smolio::plugins::cares
 
                 bool await_ready() { return false; }
 
-                void await_suspend(std::coroutine_handle<> handle)
+                bool await_suspend(std::coroutine_handle<> handle)
                 {
                     ::timeval tv;
                     core::Timepoint deadline = core::kNever;
@@ -42,7 +45,7 @@ namespace smolio::plugins::cares
                             seconds(tv.tv_sec) + microseconds(tv.tv_usec));
                         deadline = core::now() + timeout;
                     }
-                    _pollable.setEventsHandle(handle, deadline);
+                    return _pollable.setEventsHandle(handle, deadline);
                 }
 
                 std::pair<uint32_t, bool> await_resume()
@@ -61,28 +64,56 @@ namespace smolio::plugins::cares
                      Resolver & resolver, int socketFd)
             : core::Pollable(dispatcher, resolver.threadPool(), socketFd)
             , _resolver(resolver)
-            , _task([this] -> core::coro::Task<void>
-                {
-                    // TODO: will dtor stop it safely ??
-                    while(true) // will be stopped by dtor
-                    {
-                        auto [events, timedOut] = co_await fetchEvents();
+            , _task(nullptr)
+        {}
 
-                        if (timedOut)
-                        {
-                            ::ares_process_fd(_resolver._channel.get(),
-                                              ARES_SOCKET_BAD, ARES_SOCKET_BAD);
-                        }
-                        else if (0 != events)
-                        {
-                            ::ares_process_fd(_resolver._channel.get(),
-                                (events & (EPOLLIN | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD,
-                                (events & (EPOLLOUT | EPOLLERR | EPOLLHUP)) ? fd() : ARES_SOCKET_BAD);
-                        }
-                    }
-                }())
+        ~AresPollable() { stop(); }
+
+    public:
+        void start()
         {
-            _task.runAsync(resolver.threadPool());
+            _working.store(true, std::memory_order_release);
+            _task = [](AresPollable & pollable) -> core::coro::Task<void>
+            {
+                while(pollable._working.load(std::memory_order_acquire))
+                {
+                    auto [events, timedOut] = co_await pollable.fetchEvents();
+
+                    if (!pollable._working.load(std::memory_order_acquire))
+                        break;
+
+                    int const fd = pollable.fd();
+                    if (timedOut)
+                    {
+                        ::ares_process_fd(pollable._resolver._channel.get(),
+                                          ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+                    }
+                    else if (0 != events)
+                    {
+                        ::ares_process_fd(pollable._resolver._channel.get(),
+                            (events & (EPOLLIN | EPOLLERR | EPOLLHUP)) ? fd : ARES_SOCKET_BAD,
+                            (events & (EPOLLOUT | EPOLLERR | EPOLLHUP)) ? fd : ARES_SOCKET_BAD);
+                    }
+                }
+            }(*this);
+            _task.runAsync(_resolver.threadPool());
+        }
+
+        void stop()
+        {
+            if (_working.exchange(false, std::memory_order_acq_rel))
+            {
+                setPollMode(PollMode::kNone);
+                maybeResumeEvents(0, false);
+                forgetFd(); // forget fd prematurely (before dtor), since
+                            // Pollable's Sptr may be stored (in some
+                            // internal structures, such as ThreadPool).
+                // NOTE: stop() is called from sockStateCallback() which is
+                //       called from ::ares_process_fd() which is called from
+                //       ThreadPool::processElement() (that's why use_count > 1,
+                //       and explicit stop() is neccesary and can't be replaced
+                //       by dtor).
+            }
         }
 
         void setModes(bool readable, bool writable)
@@ -95,6 +126,7 @@ namespace smolio::plugins::cares
     private:
         Resolver             & _resolver;
         core::coro::Task<void> _task;
+        std::atomic<bool>      _working = false;
     };
 
     // Resolver
@@ -139,30 +171,36 @@ namespace smolio::plugins::cares
         Resolver * resolver = reinterpret_cast<Resolver *>(data);
         assert(resolver);
 
-        // assuming only one thread can call sockStateCallback for
-        // a given 'fd', so that, no lock is needed between
-        // fetchPollable() and setPollable();
-        AresPollableSptr pollable = resolver->fetchPollable(fd);
-        if (!pollable)
+        if (bool const shutdown = !readable && !writable;
+            shutdown)
         {
-            pollable = resolver->dispatcher().make<AresPollable>(*resolver, fd);
-            resolver->setPollable(fd, pollable);
+            if (AresPollableSptr pollable = resolver->erasePollable(fd); pollable)
+            {
+                pollable->stop();
+            }
         }
-
-        pollable->setModes(readable, writable);
-        if (!readable && !writable)
+        else
         {
-            resolver->erasePollable(fd);
+            // assuming only one thread can call sockStateCallback for
+            // a given 'fd', so that, no lock is needed between
+            // fetchPollable() and setPollable();
+            // also assuming that _pollables vector is only grow;
+            AresPollableSptr pollable = resolver->fetchPollable(fd);
+            if (!pollable)
+            {
+                pollable = resolver->dispatcher().make<AresPollable>(*resolver, fd);
+                resolver->setPollable(fd, pollable);
+                pollable->start();
+            }
+            assert(pollable);
+            pollable->setModes(readable, writable);
         }
     }
 
     void Resolver::ensurePollables(int fd)
     {
         assert(fd >= 0);
-        if (_pollables.size() <= static_cast<size_t>(fd))
-        {
-            _pollables.resize(std::max<size_t>(_pollables.size(), fd + 1));
-        }
+        _pollables.resize(std::max<size_t>(_pollables.size(), fd + 1));
     }
 
     Resolver::AresPollableSptr Resolver::fetchPollable(int fd)
@@ -181,12 +219,16 @@ namespace smolio::plugins::cares
         _pollables[fd] = pollable;
     }
 
-    void Resolver::erasePollable(int fd)
+    Resolver::AresPollableSptr Resolver::erasePollable(int fd)
     {
         SMOLIO_INVARIANT(fd >= 0, "bad fd: {}", fd);
-        std::unique_lock<std::mutex> lock(_pollablesMutex);
-        if (static_cast<size_t>(fd) < _pollables.size())
-            _pollables[fd].reset();
+        AresPollableSptr result;
+        {
+            std::unique_lock<std::mutex> lock(_pollablesMutex);
+            if (static_cast<size_t>(fd) < _pollables.size())
+                std::swap(result, _pollables[fd]);
+        }
+        return result;
     }
 
     void Resolver::addrinfoCallback(void * arg, int status, int /*timeouts*/,
@@ -199,6 +241,10 @@ namespace smolio::plugins::cares
         if (ARES_SUCCESS == status)
         {
             buffer->_addrInfo = AddrInfo(result);
+        }
+        else if (result)
+        {
+            ::ares_freeaddrinfo(result);
         }
 
         assert(buffer->_handle);

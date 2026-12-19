@@ -38,6 +38,10 @@ namespace smolio::core
         // Will be used for logs and error messages.
         virtual std::string describe() const = 0;
 
+        int fd() const { return _fd; }
+
+        bool nonBlocking() const;
+
     protected:
         // Pollable doesn't own the 'fd', i.e.
         // it won't be closed on dtor (borrowing semantics).
@@ -124,15 +128,9 @@ namespace smolio::core
 
         void forgetFd();
 
-    public:
-        int fd() const { return _fd; }
-
-        bool nonBlocking() const;
-
-    private:
-        // called by Dispatcher
-        bool isEventsMode() const { return _eventsBridge.hasHandle(); }
-
+    protected:
+        // called by Dispatcher or by Pollable itself (for example,
+        // to break internal tasks)
         void maybeResumeEvents(uint32_t events, bool timedOut)
         {
             _eventsBridge.maybeResume(events, timedOut, []{});
@@ -154,6 +152,9 @@ namespace smolio::core
             // call maybeSetupTimer() in case if _inputDeadline is still set
             _outputBridge.maybeResume(timedOut, [this]{ maybeSetupTimer(); });
         }
+
+    private:
+        bool isEventsMode() const { return _eventsBridge.hasHandle(); }
 
         bool isEventsExpired(Timepoint now) const { return _eventsBridge.expired(now); }
         bool isInputExpired(Timepoint now) const  { return _inputBridge.expired(now);  }
