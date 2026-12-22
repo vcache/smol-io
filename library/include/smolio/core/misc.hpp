@@ -169,6 +169,18 @@ namespace smolio::core
         std::function<void()> _callback;
     };
 
+    // Templates
+
+    template<typename T>
+    class CtorWrapper final : public T
+    {
+    public:
+        template<typename... Args>
+        CtorWrapper(Args && ... args)
+            : T(std::forward<Args>(args)...)
+        {}
+    };
+
     // Debugging
 
 #   ifdef NDEBUG

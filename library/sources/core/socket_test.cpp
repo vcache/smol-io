@@ -293,7 +293,7 @@ namespace smolio::core::coro::test
 
         Timepoint begin = now();
         EXPECT_THROW(client().runSync(threadPool), Exception);
-        EXPECT_GE(now() - begin, timeout);
+        EXPECT_GE(now() - begin, timeout); // TODO: check it only in case of timeout
 
         threadPool.shutdown();
     }

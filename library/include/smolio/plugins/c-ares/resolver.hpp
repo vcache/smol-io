@@ -8,7 +8,7 @@
 #include <smolio/core/module.hpp>
 #include <smolio/plugins/c-ares/addr-info.hpp>
 
-#include <ares.h>
+#include <ares.h> // TODO: maybe move that into .cpp-file
 
 #include <coroutine>
 #include <memory>

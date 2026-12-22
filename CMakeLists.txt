@@ -10,6 +10,7 @@ set(SMOLIO_COMP_OPTS -Wall -Wextra -pedantic -Werror)
 set(SMOLIO_COMP_OPTS "${SMOLIO_COMP_OPTS}" CACHE STRING "C++ build options")
 
 option(SMOLIO_ENABLE_CARES "enable c-ares plugin" ON)
+#option(SMOLIO_ENABLE_CURL "enable cURL plugin" ON)
 
 option(SMOLIO_BUILD_TESTS "Build unit tests" ON)
 #option(SMOLIO_BUILD_EXAMPLES "Build usage examples" ON)
@@ -21,12 +22,15 @@ find_package(yaml-cpp REQUIRED)
 
 # c-ares (optional)
 if (SMOLIO_ENABLE_CARES)
-    find_package(c-ares 1.23 CONFIG QUIET)
-    if (c-ares_FOUND)
-        set(CARES_FOUND TRUE)
-        set(CARES_LIBRARIES c-ares::cares)
-    endif()
+    # 1.23 is minimal version with thread-safety
+    find_package(c-ares 1.23)
 endif()
+
+# cURL (optional)
+#if (SMOLIO_ENABLE_CURL)
+#    # 7.84.0 is minimal version with thread-safety
+#    find_package(CURL 7.84.0)
+#endif()
 
 # gtests (optional)
 if (SMOLIO_BUILD_TESTS)

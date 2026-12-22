@@ -9,7 +9,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
-#include <mutex> // for std::call_once
+#include <mutex>
 
 namespace smolio::plugins::cares
 {
@@ -25,7 +25,7 @@ namespace smolio::plugins::cares
         {
             std::unique_lock<std::mutex> lock(gMutex);
             int const res = ::ares_library_init(ARES_LIB_INIT_ALL);
-            SMOLIO_INVARIANT(ARES_SUCCESS == res, "ares_library_init failed: {}",
+            SMOLIO_INVARIANT(ARES_SUCCESS == res, "::ares_library_init failed: {}",
                              ::ares_strerror(res));
         }
 

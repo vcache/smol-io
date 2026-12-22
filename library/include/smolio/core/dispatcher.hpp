@@ -31,16 +31,6 @@ namespace smolio::core
         Dispatcher(Dispatcher &&)= delete;
         Dispatcher & operator=(Dispatcher &&)= delete;
 
-        template<typename T>
-        class CtorWrapper : public T
-        {
-        public:
-            template<typename... Args>
-            CtorWrapper(Args && ... args)
-                : T(std::forward<Args>(args)...)
-            {}
-        };
-
     public:
         Dispatcher();
         ~Dispatcher();

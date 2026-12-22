@@ -159,6 +159,7 @@ namespace smolio::plugins::cares
 
     Resolver::~Resolver() {}
 
+    // TODO: should be noexcept?
     void Resolver::sockStateCallback(void * data, ::ares_socket_t fd,
                                      int readable, int writable)
     {
@@ -225,6 +226,7 @@ namespace smolio::plugins::cares
         return result;
     }
 
+    // TODO: should be noexcept?
     void Resolver::addrinfoCallback(void * arg, int status, int /*timeouts*/,
                                     ::ares_addrinfo * result)
     {
